@@ -2424,7 +2424,7 @@
 > **换数走 `scripts/sync-doc-numbers-cron44.py`**（4 条规则：run 号那行、步 7/8/10 那行、步 11/12 那行、宿主 `cc` 那句里的 runner 数；
 > 本机数 205060 本轮不变 ⇒ 不进规则）。干跑 4 HIT ⇒ `--apply` WROTE README.md（32717→32901 字节，**CRLF 计数 192 未变**）
 > ⇒ 重跑 4 ALREADY（真幂等）⇒ `python scripts/check-doc-numbers.py` **exit 0**。
-> **①b 但本笔自己的推送失败（下一轮开头第一件事）**：`push-branch.ps1 -Branch toolchain` 内部 **2 次 TRY 全败**
+> **①b 但本笔自己的推送失败（下一轮开头第一件事）**：`push-branch.ps1 -Branch toolchain` 本班次跑了**两批、共 4 次 TRY 全败**
 > （TRY#1 `Recv failure: Connection was reset`、TRY#2 `Failed to connect to github.com:443 after 21054 ms`，
 > 脚本 VERIFY = `push_rc=128 远端=6d8413b… 本地=6440593…`）⇒ **现算欠账 2**（`469e74c` + `6440593`，
 > 加本行做账提交后 = 3，一律现算）。同一时刻 `gh api` 正常 ⇒ 仍是 `github.com:443` 抖动：不改 git 配置、不换凭据、
