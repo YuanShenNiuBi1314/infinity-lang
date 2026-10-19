@@ -2424,6 +2424,11 @@
 > **换数走 `scripts/sync-doc-numbers-cron44.py`**（4 条规则：run 号那行、步 7/8/10 那行、步 11/12 那行、宿主 `cc` 那句里的 runner 数；
 > 本机数 205060 本轮不变 ⇒ 不进规则）。干跑 4 HIT ⇒ `--apply` WROTE README.md（32717→32901 字节，**CRLF 计数 192 未变**）
 > ⇒ 重跑 4 ALREADY（真幂等）⇒ `python scripts/check-doc-numbers.py` **exit 0**。
+> **①b 但本笔自己的推送失败（下一轮开头第一件事）**：`push-branch.ps1 -Branch toolchain` 内部 **2 次 TRY 全败**
+> （TRY#1 `Recv failure: Connection was reset`、TRY#2 `Failed to connect to github.com:443 after 21054 ms`，
+> 脚本 VERIFY = `push_rc=128 远端=6d8413b… 本地=6440593…`）⇒ **现算欠账 2**（`469e74c` + `6440593`，
+> 加本行做账提交后 = 3，一律现算）。同一时刻 `gh api` 正常 ⇒ 仍是 `github.com:443` 抖动：不改 git 配置、不换凭据、
+> 不循环轰炸。欠账清掉之前，本轮 README 那些"远端实录"数的**唯一凭据仍是本机那份 `target/scratch/run29.log`**。
 > **② 取活实测**：F17 仍 `[ ]`（探针复跑 = **exit 2 + 2 条** `E-0101`/`E-0110` ⇒ ②格仍被 F70 挡）；顺延 F19
 > ⇒ (b) 已由 D-35(c) 记录并单跑锁点 **1 passed**，(a) 需要两格且第①格 = **F40**（判据、grep 数都写在 F19 条目的 cron-44 批注里）。
 > **③ 本轮据此把「下一轮该取哪条」改成 F40**：它排在 F70/F71 之前，不是插队；F19(a) 的第二格（stdout 通道本身）
