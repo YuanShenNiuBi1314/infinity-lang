@@ -1331,6 +1331,21 @@
       让某条真实程序的 stdout 非空并被测试逐字节断言；(b) 要么把两个开关接进 §2.2/§4.6 的真实消费者，
       要么在 `docs/spec-deviations.md` 里记"§13.4 的这两个开关在本实现无对应语义"。
 
+      **cron-44 轮批注（2026-10-19，数字全部本轮实测；本条保持 `[ ]`）：(b) 已满足，(a) 被两格顶住。**
+      (b) 的出路那一格就是 **D-35(c)**（「`--arg`/`--feature` 没有任何消费者，显式拒绝（exit 1）而不是静默忽略」），
+      代码落点 = `src/cli.rs:996` 的拒绝循环，锁点 = `cli::tests::run_refuses_flags_it_cannot_honour`：
+      `cargo test --offline --lib -j 1 run_refuses_flags_it_cannot_honour` ⇒ **1 passed / 0 failed**（618 filtered out）。
+      (a) 差两格，都不是一个班次能收尾的：
+      ① **绑定面 = F40** —— 本轮复跑 `target/release/infy.exe check target/scratch/f17/probe`，仍是
+      **exit 2 + 2 条**（`E-0101 未声明的标识符 std`、`E-0110 类型 <invalid> 没有方法 lock`）⇒ 任何 `std.<包>.<项>`
+      的写法都到不了 `stdlib.rs` 的表，「定一条 stdout 通道」必须先有 F40；
+      ② **规范没给 stdout 的 `Writer` 构造入口** —— `grep -n "Writer" spec/infinity_lang_spec.md` 只命中 **1** 行
+      （就是 §10.11 的 `write_fmt(w: &mut Writer, ...)` 那一行本身），没有 `### 10.x std.io` 小节；`std.io.log`
+      只出现在 §7.7.1 第 4 项（spec:1192）与附录映射表（spec:2489），而 STD 表（`grep -c StdItem src/stdlib.rs` = **68**）
+      里 `std.io.*` 有 **0** 行 ⇒ 发射之前要按硬约束 (c) 自己裁一条通道并记偏差，这一格与 **F65** 同族。
+      **下一格从 F40 起手**：它同时是 F17②、F19(a)、F70 三条的上游，而它按 §1 自上而下排在 F70/F71 **之前**
+      ⇒ 做 F40 不是插队，而是把这三条从「假性卡住」里解出来。
+
 - [ ] F20 **运行时的 §9.2 报告读不到源行**（C4 轮的 panic 现场实证）：节点表里的 `file` 是 **module 相对**显示路径
       （`cmd/boom/main.infy`），而 `infy_rt.c:238` 的 `read_source_line()` 直接拿它去 `fopen`，进程 CWD 不在 module 根
       就必然失败 → §9.2 的源码行恒为 `<source unavailable>`。规范允许"读不到就打占位"，所以这是**可用性缺口而不是
@@ -1910,8 +1925,11 @@
 
 - [ ] F65 **§10.11 的 `write_fmt` 与 `fmt_dynamic` 一个落点都没有，而 `E-0181` 的 help 正指向 `fmt_dynamic`**（F15 轮量到）：
       §10.11 给了 `write_fmt(w: &mut Writer, ...) -> Result<(), IoErr>`，又说"非字面量格式串 → `E-0181`，
-      必须用 `fmt_dynamic` 且放弃编译期校验"。现状：`stdlib.rs` 的签名表里只有 `std.fmt.fmt` 一行（映射到
-      `infy_fmt_run`），`fmt_dynamic`/`write_fmt` 既无表行、无运行时入口（`infy_rt.h` 也没有对应函数），
+      必须用 `fmt_dynamic` 且放弃编译期校验"。现状（cron-44 轮复核，原句对 `write_fmt` 已是假账）：`std.fmt.fmt` 有表行且映射到 `infy_fmt_run`
+      （`src/stdlib.rs:88`），`std.fmt.write_fmt` **也有表行了**、但 `native: None`（`src/stdlib.rs:89`）；
+      `fmt_dynamic` 仍无表行（全仓只在 help 文本里：`src/codes.rs:725`、`src/sema.rs:2213-2214`）；
+      `grep -n "write_fmt\|Writer" runtime/infy_rt.h` = **0 命中** ⇒「无运行时入口」这一句仍然成立，
+      `E-0181` 的 help 因此依旧指向一个不存在的东西（本条保持 `[ ]`，改的只是现状描述）。
       `E-0181` 的 help 文本因此指向一个不存在的东西。⇒ 现在只能给出显式拒绝，不能给出出路。
       验收：要么把 `fmt_dynamic` 落成"运行时解析 + 明确放弃编译期校验"的真实入口（需要新的运行时例程与一条
       `Display` 载体路径 = F35 的一半），要么在 `docs/spec-deviations.md` 记"`E-0181` 的 help 在本实现无对应出路"；
@@ -2393,6 +2411,28 @@
   在本轮调研中**没能定位到一手页面**（swift-guppy 两处 404、仓库搜索零命中）⇒ 不作为任何一条 G 的立论依据。
 
 ## 2. 当前指针
+
+> **cron-44 轮收尾（2026-10-19）：本轮交付 = 指针 ① 的欠账（回查 + 换数）+ 三条现状更正；F17/F19 保持 `[ ]`；本段取代上面 F18 轮那段的「下一轮」** ——
+> **① 已兑现**：欠账现算 = **0**（`git fetch origin toolchain` 后 `origin/toolchain` = 本地 HEAD = `6d8413b`，
+> `git log origin/toolchain..HEAD` 为空 ⇒ 上一轮已推出去，本轮无需补推），覆盖 F18 交付树的 run **#29**
+> （`39188640130`，push `6d8413b`，起于 2026-10-19T02:09:37Z）= **completed / success**，步 3-12 逐条 `success`。
+> 数字全部读自本机 `target/scratch/run29.log`（1073 行，`FAILED`/`panicked` 命中 **0** 处）：步 7 **619 passed / 0 failed**、
+> 步 8 `cargo check --offline --lib` 告警 **0**、步 9 两份 `.c` **0 告警**、步 10 rt **32387 assertions, 0 failures**、
+> 步 11 两条 IFBC 各 **180 asserts / 180 pass / 0 FAIL** 且 `cmp stubs.out real.out` 无差异、
+> 步 12 tour 产物 **227713**（宿主镜像 226562 + blob 1087 + 段尾 64；`run` stdout **0** 字节 / `test` stdout **42** 字节 /
+> `--verify-reproducible` 两份都 227713；C11 12512）。runner 的 `gcc` 仍是 **15.2.0**（同一份日志可查）⇒ README 那句口径不改。
+> **换数走 `scripts/sync-doc-numbers-cron44.py`**（4 条规则：run 号那行、步 7/8/10 那行、步 11/12 那行、宿主 `cc` 那句里的 runner 数；
+> 本机数 205060 本轮不变 ⇒ 不进规则）。干跑 4 HIT ⇒ `--apply` WROTE README.md（32717→32901 字节，**CRLF 计数 192 未变**）
+> ⇒ 重跑 4 ALREADY（真幂等）⇒ `python scripts/check-doc-numbers.py` **exit 0**。
+> **② 取活实测**：F17 仍 `[ ]`（探针复跑 = **exit 2 + 2 条** `E-0101`/`E-0110` ⇒ ②格仍被 F70 挡）；顺延 F19
+> ⇒ (b) 已由 D-35(c) 记录并单跑锁点 **1 passed**，(a) 需要两格且第①格 = **F40**（判据、grep 数都写在 F19 条目的 cron-44 批注里）。
+> **③ 本轮据此把「下一轮该取哪条」改成 F40**：它排在 F70/F71 之前，不是插队；F19(a) 的第二格（stdout 通道本身）
+> 要等绑定面通了才谈得上发射，且发射前先裁一条偏差（§10 没有 `std.io` 小节，STD 表 0 行 `std.io.*`）。
+> **④ 还欠着（本轮没做，别当已做）**：`Bad::EnvTableEscapesBlob`、`infy_art_env_check`、`infy_lock_acquire` 三条声明校验的
+> **变异探针**仍未证红（形状照 `scripts/f16-mutation-probe.py`）；F68（§1 引用的码号回核到 `codes.rs`）、F53 的前进守卫清点、
+> F63 形状其余调用点照旧欠。**⑤ 措辞红线不变**：不许写「锁键声明已被真程序校验」（表仍恒空）、不许写「两侧段表判据等价」（F71）。
+> **基线（本机 `-j 1`）**：开工 **619 passed / 0 failed**、`cargo check --offline --lib` **0 error / 0 warning** ⇒ 收尾同数
+> （本轮零 Rust / 零 C 改动 ⇒ 产物字节不变，不触发本机数换数）。
 
 > **F18 轮收尾（2026-10-19，cron-43）：F18 勾 `[x]`，新登记 F71 未修；本段取代上面 F17 轮那段的"下一轮"** ——
 > 交付 = **两份工具第一次在同一夹具上逐行可比**（F17 的红线②只做到"同一份字节给同一个结论"，本轮把它扩展到段表）：
