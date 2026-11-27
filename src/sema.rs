@@ -1025,10 +1025,14 @@ impl<'a> Checker<'a> {
                     let _ = name;
                 }
             }
-            ItemKind::Impl { items, .. } => {
+            ItemKind::Impl { self_ty, items, .. } => {
+                let generics = BTreeSet::new();
+                let concrete = self.ty_from_ast(self_ty, &generics);
+                let saved = std::mem::replace(&mut self.self_ty, Some(concrete));
                 for m in items {
                     self.check_item(m);
                 }
+                self.self_ty = saved;
             }
             ItemKind::Chain { name, stmts, .. } => {
                 // §8.2: goto resolution needs this chain's node table and label set while its body
@@ -1063,12 +1067,23 @@ impl<'a> Checker<'a> {
                 generics.insert(g.name.clone());
             }
         }
-        self.ret_ty = match &sig.ret { Some(t) => self.ty_from_ast(t, &generics), None => Ty::Unit };
-        let is_impl = self.package_is_impl(sig);
-        let _ = is_impl;
+        self.ret_ty = match &sig.ret {
+            Some(t) => {
+                let ty = self.ty_from_ast(t, &generics);
+                match &self.self_ty {
+                    Some(self_ty) => substitute_self(&ty, self_ty),
+                    None => ty,
+                }
+            }
+            None => Ty::Unit,
+        };
         self.push_scope();
         for p in &sig.params {
-            let pt = self.ty_from_ast(&p.ty, &generics);
+            let ty = self.ty_from_ast(&p.ty, &generics);
+            let pt = match &self.self_ty {
+                Some(self_ty) => substitute_self(&ty, self_ty),
+                None => ty,
+            };
             self.declare(&p.name, pt, p.mutable);
         }
         match body {
@@ -1108,10 +1123,6 @@ impl<'a> Checker<'a> {
             }
         }
         self.pop_scope();
-    }
-
-    fn package_is_impl(&self, sig: &FnSig) -> bool {
-        !sig.params.is_empty() && sig.params[0].name == "self"
     }
 
     fn type_compatible(&self, want: &Ty, got: &Ty) -> bool {
@@ -1650,7 +1661,11 @@ impl<'a> Checker<'a> {
                     return t;
                 }
                 if name == "self" {
-                    return self.self_ty.clone().unwrap_or(Ty::Invalid);
+                    if let Some(self_ty) = &self.self_ty {
+                        return self_ty.clone();
+                    }
+                    self.emit("E-0101", e.span, "未声明的标识符 `self`", name, Some("§4.1：self 只在接收者参数的作用域内有效；P5 禁止隐式声明".into()), None);
+                    return Ty::Invalid;
                 }
                 if let Some(c) = self.prog.consts.iter().find(|c| c.name == *name) {
                     return c.ty.clone();
@@ -3492,6 +3507,39 @@ mod tests {
         let d = diags("trait Shape { fn area(&self) -> f32; }\nstruct Sq { side: f32 }\nfn f() { let s: dyn Shape = Sq { side: 1.0f32 }; }");
         let title = d.iter().find(|(c, _)| c == "E-0110").map(|(_, t)| t.as_str()).unwrap_or_default();
         assert!(title.contains("声明 dyn Shape，实际 Sq"), "{title}");
+    }
+
+    /// §4.14: all receiver forms must refer to the impl's concrete type inside the body.
+    #[test]
+    fn impl_receivers_resolve_fields_in_checked_bodies() {
+        let src = "struct Pt { pub x: u32 }\nimpl Pt {\nfn get(&self) -> u32 { self.x }\nfn set(&mut self) { self.x = 2u32; }\nfn take(self) -> u32 { self.x }\nfn take_mut(mut self) -> u32 { self.x }\n}";
+        assert_eq!(errors(src), Vec::<String>::new(), "{:?}", diags(src));
+    }
+
+    /// §4.14: a trait method has the same concrete `Self` as an inherent method.
+    #[test]
+    fn trait_impl_receiver_fields_resolve_in_checked_bodies() {
+        clean("trait Shape { fn area(&self) -> f32; }\nstruct Sq { side: f32 }\nimpl Shape for Sq { fn area(&self) -> f32 { self.side * self.side } }");
+    }
+
+    /// §4.1/§4.2: body checking must use the same `Self` substitution as signature registration.
+    #[test]
+    fn impl_body_substitutes_self_in_parameters_and_return_types() {
+        clean("struct Pt { pub x: u32 }\nimpl Pt { fn wrap(&self, other: Option<Self>) -> Option<Self> { Some(self) } }");
+        let bad = "struct Pt { pub x: u32 }\nimpl Pt { fn wrap(&self, other: Option<Self>) -> Option<u32> { Some(self) } }";
+        assert_eq!(errors(bad), vec!["E-0110"], "{:?}", diags(bad));
+    }
+
+    /// §4.14: fixing the receiver must not suppress genuine field/name errors.
+    #[test]
+    fn impl_receiver_repairs_do_not_hide_invalid_fields_or_free_self() {
+        let bad = "struct Pt { pub x: u32 }\nimpl Pt { fn bad(&self) -> u32 { self.missing } }";
+        let d = diags(bad);
+        assert_eq!(errors(bad), vec!["E-0110"], "{d:?}");
+        let title = d.iter().find(|(c, _)| c == "E-0110").map(|(_, t)| t.as_str()).unwrap_or_default();
+        assert!(title.contains("无字段 `missing`"), "{d:?}");
+        assert!(!title.contains("env"), "{d:?}");
+        assert_eq!(errors("fn bad() -> u32 { self.x }"), vec!["E-0101"]);
     }
 
     // ------------------------------------------------------------- §8.2 goto / start

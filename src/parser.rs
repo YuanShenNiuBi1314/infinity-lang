@@ -1206,10 +1206,10 @@ impl<'a> P<'a> {
     fn param(&mut self) -> Option<Param> {
         let start = self.peek().span.start;
         // receiver shorthand: `self`, `&self`, `&'a self`, `&mut self` (§4.14 receiver ladder)
-        if matches!(self.peek().kind, Kind::Keyword(Kw::SelfVal)) || (self.at_p(Punct::Amp) && matches!(self.nth(1).kind, Kind::Keyword(Kw::SelfVal))) || (self.at_p(Punct::Amp) && self.nth(1).is_kw(Kw::Mut) && self.nth(2).is_kw(Kw::SelfVal)) || (self.at_p(Punct::Amp) && matches!(self.nth(1).kind, Kind::Lifetime(_))) {
+        if matches!(self.peek().kind, Kind::Keyword(Kw::SelfVal)) || (self.peek().is_kw(Kw::Mut) && self.nth(1).is_kw(Kw::SelfVal)) || (self.at_p(Punct::Amp) && matches!(self.nth(1).kind, Kind::Keyword(Kw::SelfVal))) || (self.at_p(Punct::Amp) && self.nth(1).is_kw(Kw::Mut) && self.nth(2).is_kw(Kw::SelfVal)) || (self.at_p(Punct::Amp) && matches!(self.nth(1).kind, Kind::Lifetime(_))) {
             let by_ref = self.eat_p(Punct::Amp);
             let mut lifetime = None;
-            let mut mutable = false;
+            let mut mutable = !by_ref && self.eat_kw(Kw::Mut);
             if by_ref {
                 if let Kind::Lifetime(l) = self.peek().kind.clone() {
                     self.bump();
