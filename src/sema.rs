@@ -259,6 +259,10 @@ pub struct Program {
     pub by_path: BTreeMap<(String, String), ResolvedItem>,
     /// local import alias → package path (§5.3 default name = last segment).
     pub import_map: BTreeMap<(FileId, String), (String, ImportAlias)>,
+    /// F40: `(file, name)` → the §10 package an `import "std/<pkg>"` binds in that file. `std`
+    /// itself needs no entry — §5.2 makes it a mandatory dependency and §5.3 step 2 a built-in
+    /// virtual module, so `std.<pkg>.<item>` resolves in every file without an import.
+    pub std_ns: BTreeMap<(FileId, String), String>,
     pub ty_of: HashMap<(u32, u32, u32), Ty>,
     pub entry: Option<EntryPoint>,
     pub package_order: Vec<String>,
@@ -277,7 +281,8 @@ impl Program {
         Program {
             structs: Vec::new(), enums: Vec::new(), fns: Vec::new(), chains: Vec::new(), traits: Vec::new(),
             impls: Vec::new(), consts: Vec::new(), statics: Vec::new(), aliases: BTreeMap::new(),
-            by_path: BTreeMap::new(), import_map: BTreeMap::new(), ty_of: HashMap::new(), entry: None,
+            by_path: BTreeMap::new(), import_map: BTreeMap::new(), std_ns: BTreeMap::new(),
+            ty_of: HashMap::new(), entry: None,
             package_order: Vec::new(), struct_of_trait_method: BTreeMap::new(), warnings: 0,
         }
     }
@@ -614,6 +619,20 @@ impl<'a> Checker<'a> {
             self.package = package.clone();
             for import in &pf.imports {
                 self.prog.import_map.insert((*file, import.path.clone()), (import.path.clone(), import.alias.clone()));
+                // F40: `import "std/fs" as fs;` binds a §10 package name in **this file** (§5.3's
+                // import name defaults to the last segment; `as .` and `as _` bind no name). A path
+                // naming no §10 package binds nothing — stage [3] already refused it with `E-0202`.
+                if let Some(pkg) = import.path.strip_prefix("std/") {
+                    if !pkg.is_empty() && !pkg.contains('/') && crate::stdlib::is_package(pkg) {
+                        if let Some(name) = match &import.alias {
+                            ImportAlias::None => pkg.split('/').last().map(|s| s.to_string()),
+                            ImportAlias::Named(a) => Some(a.clone()),
+                            ImportAlias::LinkOnly | ImportAlias::EffectOnly => None,
+                        } {
+                            self.prog.std_ns.insert((*file, name), pkg.to_string());
+                        }
+                    }
+                }
             }
             for it in &pf.items {
                 self.collect_item(it, package);
@@ -1613,6 +1632,19 @@ impl<'a> Checker<'a> {
                     "Ok" | "Err" => return Ty::Result { ok: Box::new(Ty::Invalid), err: Box::new(Ty::Invalid) },
                     _ => {}
                 }
+                // F40: an `import "std/<pkg>"` binds a package *name*, which is a namespace rather
+                // than a value — reading it as one gets the precise refusal, not `E-0101`.
+                if name == "std" || self.prog.std_ns.contains_key(&(self.file, name.clone())) {
+                    self.emit(
+                        "E-0110",
+                        e.span,
+                        format!("`{name}` 是 std 的包名，不能当值使用"),
+                        name,
+                        Some("§5.3 步骤 2 + §10：这里绑定的是内置虚拟 module 的包，成员要写成 `<包>.<成员>(…)`".into()),
+                        None,
+                    );
+                    return Ty::Invalid;
+                }
                 self.emit("E-0101", e.span, format!("未声明的标识符 `{name}`"), name, Some("§4.1 未初始化即读取 = E-0101；P5 禁止隐式声明".into()), None);
                 Ty::Invalid
             }
@@ -1710,6 +1742,12 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Call { callee, args } => self.check_call(e, callee, args),
             ExprKind::Method { recv, name, args, .. } => {
+                // F40: a receiver that names a §10 package is the `std` binding, not a §4.14
+                // receiver — `import "std/fs" as fs;` then `fs.read_to_str(…)`, or the
+                // always-visible root as `std.fs.exists(…)`.
+                if let Some(pkg) = self.std_pkg_of_recv(recv) {
+                    return self.check_std_member(&pkg, name, Some(args), e.span);
+                }
                 let rt = self.check_expr(recv);
                 let tn = base_of(&rt);
                 let mut found: Vec<usize> = self
@@ -1744,6 +1782,13 @@ impl<'a> Checker<'a> {
                         }
                         self.emit("E-0110", e.span, format!("`env.{f}` 不存在"), f, Some("§4.6/§1.3：`env` 字段集合封闭且领域中立，实现私自扩展 = UB-024".into()), Some("领域指标走 std.host.query(&str)".into()));
                         return Ty::Invalid;
+                    }
+                }
+                // F40: the §10 item written without a call (`let h = std.fs.exists;`) resolves
+                // against the same closed table.
+                if let FieldName::Named(f) = name {
+                    if let Some(pkg) = self.std_pkg_of_recv(base) {
+                        return self.check_std_member(&pkg, f, None, e.span);
                     }
                 }
                 let bt = self.check_expr(base);
@@ -2126,6 +2171,206 @@ impl<'a> Checker<'a> {
                 self.emit("E-0042", span, "字面量超出 i128", i.digits.clone(), Some("§2.8".into()), None);
                 Ty::Invalid
             }
+        }
+    }
+
+    /// F40: the §10 package a receiver names — `fs` for `import "std/fs" as fs;`, or a package
+    /// reached through the always-visible `std` root (`std.fs.exists(…)`). `None` for every other
+    /// receiver shape, so an ordinary §4.14 receiver search is untouched.
+    fn std_pkg_of_recv(&self, recv: &Expr) -> Option<String> {
+        match &recv.kind {
+            ExprKind::Ident(n) if n == "std" => Some("std".to_string()),
+            ExprKind::Ident(n) => {
+                if self.lookup(n).is_some() {
+                    return None;
+                }
+                self.prog.std_ns.get(&(self.file, n.clone())).cloned()
+            }
+            ExprKind::Field { base, name: FieldName::Named(pkg) } => {
+                if matches!(&base.kind, ExprKind::Ident(b) if b == "std") {
+                    Some(pkg.clone())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Type one use of a §10 item (F40). Four outcomes, none of them a silent yes:
+    /// * the row is a `f(…) -> T` signature and names a runtime entry point → parameters checked,
+    ///   its return type;
+    /// * `std.<pkg>` is not one of §10's packages, or the row has no runtime entry point (§10.4's
+    ///   `std.net` trio is `docs/spec-deviations.md` D-50(b)), or §10 writes the row as prose →
+    ///   `E-0202`, §5.3 step 6's "declared but unobtainable";
+    /// * the path names a package but no member of it → `E-0110`, because §10.1–§10.14 is the
+    ///   closed member set and `E-0110` is this implementation's existing "no such member" code;
+    /// * the root written as a value (`let x = std;`) → `E-0110`, a namespace is not a value.
+    /// A refused `std` path still types its argument expressions, so a move or a borrow inside one
+    /// of them still reaches stage [5].
+    fn check_args_unbound(&mut self, args: Option<&[CallArg]>) {
+        for a in args.unwrap_or(&[]) {
+            self.check_expr(&a.expr);
+        }
+    }
+
+    fn check_std_member(&mut self, pkg: &str, name: &str, args: Option<&[CallArg]>, span: Span) -> Ty {
+        if pkg == "std" {
+            self.emit(
+                "E-0110",
+                span,
+                format!("`std.{name}` 是包名，不能当值或直接调用"),
+                name,
+                Some("§5.3 步骤 2：`std` 是编译器内置虚拟 module，§10 的项只在 `std.<包>.<成员>(…)` 里出现".into()),
+                Some(format!("写成 `std.{name}.<成员>(…)`（§10）")),
+            );
+            self.check_args_unbound(args);
+            return Ty::Invalid;
+        }
+        if !crate::stdlib::is_package(pkg) {
+            self.emit(
+                "E-0202",
+                span,
+                format!("§10 没有 `std.{pkg}` 这个包"),
+                pkg,
+                Some("§10.1–§10.14 的 std 面是封闭列表，列表之外的目标取不到物（§5.3 步骤 6）".into()),
+                Some("改用 §10 列出的包".into()),
+            );
+            self.check_args_unbound(args);
+            return Ty::Invalid;
+        }
+        let Some(item) = crate::stdlib::member(pkg, name) else {
+            let clause = crate::stdlib::STD
+                .iter()
+                .find(|i| crate::stdlib::package_of(i.path) == Some(pkg))
+                .map(|i| i.clause)
+                .unwrap_or("§10");
+            self.emit(
+                "E-0110",
+                span,
+                format!("`std.{pkg}` 没有成员 `{name}`"),
+                name,
+                Some(format!("§10 的 `std.{pkg}`（{clause}）给出的成员集合是封闭的")),
+                Some(format!("改用 `std.{pkg}` 在 §10 列出的成员")),
+            );
+            self.check_args_unbound(args);
+            return Ty::Invalid;
+        };
+        let Some(sig) = crate::stdlib::fn_sig(item) else {
+            self.emit(
+                "E-0202",
+                span,
+                format!("`std.{pkg}.{name}` 在本构建没有可调用的实现"),
+                name,
+                Some(format!(
+                    "{} 把这行写作 `{}`，不是 `f(…) -> T` 形态（{}）；本实现的 std 绑定不猜它的签名（docs/spec-deviations.md D-61）",
+                    item.clause,
+                    item.signature,
+                    if item.native.is_none() { "且 §10 该行没有运行时入口" } else { "该行虽有运行时入口" }
+                )),
+                Some("改写该处，或等该行有实现".into()),
+            );
+            self.check_args_unbound(args);
+            return Ty::Invalid;
+        };
+        if item.native.is_none() {
+            self.emit(
+                "E-0202",
+                span,
+                format!("`std.{pkg}.{name}` 未在本构建实现"),
+                name,
+                Some(format!(
+                    "{} 声明了这一项，但本工具链只依赖 std/libc，§10 该行没有运行时入口（std.net 的三条见 docs/spec-deviations.md D-50(b)）",
+                    item.clause
+                )),
+                Some("换用 §10 中有运行时入口的项，或在 A 轨自行链接（§7.6）".into()),
+            );
+            self.check_args_unbound(args);
+            return Ty::Invalid;
+        }
+        let empty_generics = std::collections::BTreeSet::new();
+        // §10 types only some of a row's parameters (`read_to_str(path)`) and writes numeric rows
+        // with a single-letter type parameter (`-> T`) that only the argument can pin down; both
+        // shapes are typed but never compared, and an untyped slot is matched by name alone.
+        let param_tys: Vec<Option<Ty>> = sig
+            .params
+            .iter()
+            .map(|p| p.ty.as_ref().filter(|t| !crate::stdlib::is_type_param(t)).map(|t| self.ty_from_ast(t, &empty_generics)))
+            .collect();
+        let args = args.unwrap_or(&[]);
+        for (idx, a) in args.iter().enumerate() {
+            let at = self.check_expr(&a.expr);
+            let slot = match &a.name {
+                Some(n) => sig.params.iter().position(|p| &p.name == n),
+                None => Some(idx),
+            };
+            match slot {
+                Some(i) => {
+                    if let Some(pt) = param_tys.get(i).cloned().flatten() {
+                        if !type_compatible(&pt, &at) && !matches!(at, Ty::Invalid) {
+                            self.emit(
+                                "E-0110",
+                                a.expr.span,
+                                format!("实参类型不匹配：期望 {}，实际 {}", pt.text(), at.text()),
+                                format!("`std.{pkg}.{name}` 的第 {} 个实参", i + 1),
+                                Some("§4.2：函数参数 100% 类型兼容".into()),
+                                Some("显式 `as`（§4.4）".into()),
+                            );
+                        }
+                        self.check_int_in_ctx(&a.expr, &at, &pt, "实参");
+                    }
+                }
+                None => self.emit(
+                    "E-0900",
+                    a.expr.span,
+                    format!("`std.{pkg}.{name}` 没有参数 `{}`", a.name.clone().unwrap_or_default()),
+                    name,
+                    Some(format!("§10 的这行写作 `{}`", item.signature)),
+                    None,
+                ),
+            }
+        }
+        // A parameter counts as reached when an argument fills its slot: positional arguments take
+        // slots in order, named ones match §10's parameter names.
+        let mut filled = vec![false; sig.params.len()];
+        for (j, a) in args.iter().enumerate() {
+            match &a.name {
+                Some(n) => {
+                    for (i, p) in sig.params.iter().enumerate() {
+                        if &p.name == n {
+                            filled[i] = true;
+                        }
+                    }
+                }
+                None => {
+                    if j < filled.len() {
+                        filled[j] = true;
+                    }
+                }
+            }
+        }
+        if args.len() > sig.params.len() {
+            self.emit(
+                "E-0900",
+                span,
+                format!("`std.{pkg}.{name}` 实参过多：声明 {} 个，给了 {} 个", sig.params.len(), args.len()),
+                name,
+                Some(format!("§10 的这行写作 `{}`", item.signature)),
+                None,
+            );
+        } else if let Some(i) = filled.iter().position(|f| !*f) {
+            self.emit(
+                "E-0900",
+                span,
+                format!("`std.{pkg}.{name}` 缺少第 {} 个必填参数", i + 1),
+                name,
+                Some(format!("§10 的这行写作 `{}`；§3.3 的默认值只属于 INFY 侧声明", item.signature)),
+                None,
+            );
+        }
+        match &sig.ret {
+            Some(t) => self.ty_from_ast(t, &empty_generics),
+            None => Ty::Unit,
         }
     }
 

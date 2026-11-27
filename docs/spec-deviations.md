@@ -1257,14 +1257,12 @@ F4 的验收是"要么实现，要么在本文档保持明确记录，不许静�
 2. **(b) `std.net` 的三条 + §10.4 的 TLS 后端：本实现的约束下不可实现，记成明确未实现**。
    §10.4 要求"TLS 后端由产物 `.inf rt` 段内置（不依赖系统解释器）"，而 §1.3 与 BACKLOG §0.7 的硬约束是
    只依赖 std / libc、crates.io 被策略拦截 ⇒ 没有可依赖的密码学实现，内置 TLS 属于要 vendoring 才有的一档，
-   本轮**不做**。实测拒绝形态：`import "std/net" as net;` 之后 `net.http_get(…)` ⇒ `E-0101 未声明的标识符 'net'`
-   + `E-0110 类型 <invalid> 没有方法 'http_get'`；换全限定 `std.net.http_get(…)` 同样是 `E-0101`（`未声明的标识符 'std'`）
-   + `E-0110`；`infy check` **exit 2**。`runtime/infy_rt.c` 里 grep `TLS` 只命中 thread-local 的 `INFY_TLS`
+   本轮**不做**。**F40 后实测拒绝形态**：`import "std/net" as net;` 之后三条 net 调用各一条
+   **`E-0202`**，理由为「§10 该行没有运行时入口」；同模块 `fs.read_to_str(…)`/`fs.exists(…)` 零诊断。
+   `infy check` 仍 **exit 2**。修前的 `E-0101 + E-0110` 是导入不绑定的假账，已由 F40 修正。`runtime/infy_rt.c` 里 grep `TLS` 只命中 thread-local 的 `INFY_TLS`
    宏（**同一个三字首两种含义**，写记录时别看错），没有任何 socket / 握手代码。
-   **必须一并记下的**：这条拒绝**理由目前是错的** —— 它不是"net 未实现"，而是"任何 `import \"std/*\"` 都不产生绑定"，
-   连有 native 入口的 `std.fs.read_to_str` 也吃同一对码（`stdlib::std_packages()` / `all_symbol_paths()` 全仓零调用点）。
-   ⇒ 拆出去登记 **F40**；`stdlib.rs` 模块头那句"STD 表驱动 name resolution / `infy doc` / codegen"在 F40 修掉之前是**假声称**，
-   本轮先把该注释改成"表尚未接进解析"（见锁点段）。
+   **F40 已修正拒绝理由**：导入现在产生文件内包别名，native + 调用形态的行进入阶段 [4]；net 的拒绝
+   只剩真正的「没有运行时入口」。std 调用在阶段 [8] 的发射仍未实现，另登记 **F72**（见 D-61）。
 3. **(c) `dyn Trait` 的 vtable 偏移表：本实现定死如下，且文档是被测方**。
    §4.1 只承诺"胖指针（数据 ptr + vtable ptr）；vtable 布局由 `IFABI` 固定"，附录 C-7「仍缺 ②」确认偏移表从未写出。
    裁定 = `docs/internals/runtime-abi.md` §1 新增的那三行（`drop@0:8 size@8:8 align@16:8`、第 `i` 个方法指针 `24+8i`、
@@ -1280,11 +1278,34 @@ F4 的验收是"要么实现，要么在本文档保持明确记录，不许静�
    与 `dyn` 表**不是同一个对象**，两份文档不许混称 "vtable"。
 
 锁点 = 四条，各测一层：`cli::tests::lsp_is_refused_out_loud_and_never_as_a_working_server`（名单 + 两种参数形态的
-exit 1 + `usage()` 措辞）、`cli::tests::a_std_package_call_is_refused_and_never_faked`（`net`/`fs` 两条调用的码集
-恰为 `["E-0101","E-0110","E-0101","E-0110"]` 且 exit 2 —— 修 F40 时必须连同 (b) 一起改这条期望，不许只放宽）、
+exit 1 + `usage()` 措辞）、`cli::tests::a_std_package_call_is_refused_and_never_faked`（net 三条码集恰为 `["E-0202","E-0202","E-0202"]`、同模块 fs 两条零诊断且 exit 2，D-61/F40）、
 `codegen::tests::a_dyn_type_is_refused_at_build_by_name`（合法 `dyn` 形参走到 [8] 以条款号被拒，且错误串里不含 `E-0`
 ⇒ 证明拒绝不在 [4]）、`hir::tests::the_vtable_offsets_published_in_the_abi_doc_are_the_ones_the_layouter_produces`
 （**负对照实测**：把文档里 `1@32:8` 改成 `1@33:8` ⇒ 该测试红并报"文档里的方法 #1 槽 ≠ 布局器"，改回即绿）。
+
+## D-61 F40 的 std 绑定边界：只绑定「有 native 且能读成调用签名」的行，其余逐项显式拒绝
+
+§10 同时写了函数、类型/对象与散文说明，§5.3 只规定导入后取得到物，没有规定表内非函数行怎样进入源码。
+本轮裁定如下，阶段 [4] 与 `stdlib::fn_sig` 是唯一实现：
+
+1. **包集合封闭**。`import "std/<pkg>"` 的 `<pkg>` 必须在 §10.1–§10.14 内；默认别名是路径末段，
+   `as name` 用显式名，`as .`/`as _` 不绑定名字。`std` 根始终可见。
+2. **只有 native + 调用形态可绑定**。签名必须能读成 `name(params) -> T`，且该行 `native: Some(...)`；
+   未写返回类型按 `()`，未写参数类型只按位置/名字匹配，不伪造类型。
+3. **散文、类型、对象行不猜签名**。即使带 native（如 `std.coll.Vec`）也以 `E-0202` 拒绝；
+   函数形态但无 native（含 `std.net` 三条）同样 `E-0202`，理由分别写明。
+4. **诊断分工**。未知包 `E-0202`；未知成员、包/根 namespace 当值、实参类型不兼容 `E-0110`；
+   实参过多、缺必填参数、未知具名参数 `E-0900`；真正未声明标识符仍是 `E-0101`。
+5. **`/` 多入口行只取与当前 path 对应的一项**，不把同一行的其它入口混进参数表。
+
+这只接通阶段 [1]–[5] 的名称与类型检查；**阶段 [8] 发射已绑定的 std 调用仍未实现**，登记 BACKLOG
+**F72**。因此 `infy check` 成功不等于 `infy build` 已能生成该调用，文档不得把两者合并声称。
+
+锁点 = `stdlib::tests::the_callable_std_set_is_native_and_fn_shaped`（23 可调用 / 5 native 散文 /
+24 函数形态无 native 三份名单）、`cli::tests::an_imported_std_package_reaches_check_with_zero_diagnostics`
+（别名、默认名、根路径、具名实参全 exit 0）、`the_std_binding_refuses_every_shape_it_cannot_deliver`
+（九种拒绝形状）与 `a_std_package_call_is_refused_and_never_faked`（net 三条各一条 `E-0202`，
+同模块 fs 两条零诊断）。
 
 ## D-51 F5 的四处规范没写或自相矛盾：`infy fmt` 根本没有路径参数、目录算一个 module 还是算一批文件、空集与不在 module 内怎么报、`infy expand --derive` 取值却没有入口 —— 全部定成确定实现
 

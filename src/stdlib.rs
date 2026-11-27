@@ -5,12 +5,12 @@
 //! with the toolchain as a wheel-edition `.infib` plus a source edition for audit and breakpoint
 //! mapping (§10 preamble).
 //!
-//! This module holds the normative signature table (`STD`). **The table has no consumer outside
-//! this file as of now** — `std_packages()`, `lookup()` and `all_symbol_paths()` are each called
-//! only by the tests below, and stage [3] classifies `import "std/…"` then drops it
-//! (`cli.rs::ImportSource::Std => {}`), so **no INFY source can reach any `std` item**, including
-//! the ones with a native entry point. That gap is `docs/BACKLOG.md` F40; §10.4's `std.net` refusal
-//! is `docs/spec-deviations.md` D-50(b). §12.1's domain scan currently uses `nfkc_case_fold` only.
+//! This module holds the normative signature table (`STD`) and the reader stage [4] uses to bind
+//! `import "std/…"` (§5.3 step 2's virtual module): [`fn_sig`], [`member`], [`is_package`]. The
+//! rows that carry a runtime entry point (`native: Some(..)`) resolve as calls; every other row is
+//! refused with the reason named — §10.4's `std.net` trio is `docs/spec-deviations.md` D-50(b), and
+//! stage [8]'s emission of a *bound* std call is not implemented yet (`docs/BACKLOG.md` F72).
+//! §12.1's domain scan still uses `nfkc_case_fold` only (`docs/BACKLOG.md` F38).
 //!
 //! §2.10's `NFKCCaseFold` is used by the domain scan so that `Numpy` and `numpy` cannot both slip
 //! past a lowercase blacklist.
@@ -99,8 +99,8 @@ pub static STD: &[StdItem] = &[
     StdItem { path: "std.rt.abort", signature: "abort()", native: Some("infy_panic"), clause: "§10.14" },
 ];
 
-/// The package names of `std` (§5.3 step 2). **No caller yet** — stage [3] does not build a `std`
-/// binding out of them (`docs/BACKLOG.md` F40).
+/// The package names of `std` (§5.3 step 2). Consumed by stage [3]/[4] to decide whether an
+/// `import "std/<pkg>"` names a package §10 actually declares (`docs/BACKLOG.md` F40).
 pub fn std_packages() -> Vec<&'static str> {
     let mut set = BTreeSet::new();
     for it in STD {
@@ -116,9 +116,159 @@ pub fn lookup(path: &str) -> Option<&'static StdItem> {
 }
 
 /// §12.1: every `std` path, the intended input of the domain-neutrality scan (§1.3).
-/// **No caller yet** — see `docs/BACKLOG.md` F38 (the scan has no call site) and F40.
+/// **No caller yet** — see `docs/BACKLOG.md` F38 (the scan has no call site).
 pub fn all_symbol_paths() -> Vec<&'static str> {
     STD.iter().map(|i| i.path).collect()
+}
+
+// ---------------------------------------------------------------- F40: the binding surface
+
+/// One formal parameter as §10 writes it.
+#[derive(Clone, Debug)]
+pub struct StdParam {
+    /// `""` when §10 gives the parameter a type but no name (`shuffle(&mut [T])`) — the call site
+    /// then matches it positionally only.
+    pub name: String,
+    /// §10 types some parameters and not others (`read_to_str(path)`). `None` = "named, untyped",
+    /// and stage [4] must type the argument without inventing a expectation for it.
+    pub ty: Option<crate::ast::Type>,
+}
+
+/// A §10 row that reads as a call: `name(params) -> Ret`.
+#[derive(Clone, Debug)]
+pub struct StdSig {
+    pub params: Vec<StdParam>,
+    /// `None` = the row has no `->` clause (§10.3's `write_file(path, content: &[u8])`), which
+    /// stage [4] reads as the unit type.
+    pub ret: Option<crate::ast::Type>,
+}
+
+/// The package segment of a `std` symbol path (`std.fs.read_to_str` → `fs`).
+pub fn package_of(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("std.")?;
+    rest.split('.').next().filter(|s| !s.is_empty())
+}
+
+/// Is `pkg` one of §10's packages? The list §10.1–§10.14 is closed, so anything else has no row.
+pub fn is_package(pkg: &str) -> bool {
+    STD.iter().any(|i| package_of(i.path) == Some(pkg))
+}
+
+/// The §10 row named `std.<pkg>.<name>`.
+pub fn member(pkg: &str, name: &str) -> Option<&'static StdItem> {
+    lookup(&format!("std.{pkg}.{name}"))
+}
+
+/// Split on `sep` at bracket depth 0, so `Result<(), IoErr>` and `Map<K, V>` stay one piece.
+fn split_top(s: &str, sep: char) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' | '[' | '<' => depth += 1,
+            ')' | ']' | '>' => depth = (depth - 1).max(0),
+            c if c == sep && depth == 0 => {
+                out.push(&s[start..i]);
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+/// Byte index of the `)` that closes the `(` at `open`, or `None` when the row never closes.
+fn close_paren(s: &str, open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for (i, c) in s.char_indices() {
+        if i < open {
+            continue;
+        }
+        match c {
+            '(' | '[' | '<' => depth += 1,
+            ')' | ']' | '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// §10.9/§10.2 write a numeric row's type as a bare `T`; stage [4] can only get that from the
+/// argument, so a parameter of this shape is never type-compared.
+pub fn is_type_param(t: &crate::ast::Type) -> bool {
+    matches!(&t.kind, crate::ast::TypeKind::Named { path, args }
+        if args.is_empty() && path.len() == 1
+            && path[0].len() == 1
+            && path[0].chars().all(|c| c.is_ascii_uppercase()))
+}
+
+/// Read one §10 signature row as a call form. `None` = the row is **not** a function signature,
+/// which is the honest reading of `Vec<T> — 容量因子 …`, `Value (= dyn 的具名形式) · as_i64 / …`,
+/// `Mutex<T>::new(v) -> Arc<Mutex<T>>` under the path `std.sync.Mutex`, and `write_fmt(…)`.
+/// A row that packs several entries behind `/` (§10.12 `now() -> … / monotonic() -> …`) is read
+/// as the entry whose head names this path; the others are not reachable under this path, and the
+/// caller refuses with that reason instead of guessing (`docs/spec-deviations.md` D-61).
+pub fn fn_sig(item: &'static StdItem) -> Option<StdSig> {
+    let leaf = item.path.rsplit('.').next()?;
+    let row = split_top(item.signature, '/')
+        .into_iter()
+        .map(|p| p.trim())
+        .find(|p| {
+            let head = p.split(['(', ' ']).next().unwrap_or("");
+            head == leaf || head.ends_with(&format!(".{leaf}"))
+        })?;
+    let open = row.find('(')?;
+    let close = close_paren(row, open)?;
+    let params_text = &row[open + 1..close];
+    let mut params = Vec::new();
+    if !params_text.trim().is_empty() {
+        for part in split_top(params_text, ',') {
+            let part = part.trim();
+            if part.is_empty() {
+                return None;
+            }
+            if let Some((name, ty_text)) = part.split_once(':') {
+                let name = name.trim();
+                if !is_ident(name) {
+                    return None;
+                }
+                params.push(StdParam { name: name.to_string(), ty: crate::parser::parse_type_text(ty_text.trim()) });
+            } else if is_ident(part) {
+                params.push(StdParam { name: part.to_string(), ty: None });
+            } else {
+                // §10 also writes unnamed parameters, and only §3 can say whether a piece is a type.
+                let ty = crate::parser::parse_type_text(part)?;
+                params.push(StdParam { name: String::new(), ty: Some(ty) });
+            }
+        }
+    }
+    let tail = row[close + 1..].trim();
+    // §10 appends a prose note after an em dash (`-> T — 唯一允许回绕的入口`), and for some rows
+    // that note is the whole tail (`shuffle(&mut [T]) — 无偏 Fisher–Yates，从尾到头`).
+    let tail = tail.split('—').next().unwrap_or("").trim();
+    if tail.is_empty() {
+        return Some(StdSig { params, ret: None });
+    }
+    let rest = tail.strip_prefix("->")?;
+    let text = rest.trim();
+    let ret = crate::parser::parse_type_text(text)?;
+    Some(StdSig { params, ret: Some(ret) })
 }
 
 /// §2.10's `NFKCCaseFold`, used by the domain scan so `Numpy`/`numpy` cannot bypass the blacklist.
@@ -175,5 +325,94 @@ mod tests {
         for i in STD {
             assert!(i.clause.starts_with('§'), "{}", i.path);
         }
+    }
+
+    /// F40 的边界判据，实测分成三份名单：**能绑定的**行 = 既有运行时入口、又能读成 `f(…) -> T`；
+    /// 有入口但 §10 把该行写成散文的（`Vec<T> — 容量因子…`、`Rng::seeded(u64) / from_host()`）不绑，
+    /// 形态符合但没有入口的（§10.2 的 12 个数论行、§10.4 的 net 三条）也不绑 —— 两类对源码是同一种
+    /// 拒绝，成因不同，stage [4] 的文案要指名成因（`docs/spec-deviations.md` D-61）。
+    /// 名单写死在这里，是为了让「新增一行会不会被自动绑上」变成一次必须显式改判据的改动。
+    #[test]
+    fn the_callable_std_set_is_native_and_fn_shaped() {
+        let mut callable: Vec<&'static str> = Vec::new();
+        let mut native_but_prose: Vec<&'static str> = Vec::new();
+        let mut fn_shaped_without_native: Vec<&'static str> = Vec::new();
+        for i in STD {
+            match (fn_sig(i).is_some(), i.native.is_some()) {
+                (true, true) => callable.push(i.path),
+                (false, true) => native_but_prose.push(i.path),
+                (true, false) => fn_shaped_without_native.push(i.path),
+                (false, false) => {}
+            }
+        }
+        assert_eq!(
+            callable,
+            vec![
+                "std.chain.id",
+                "std.chain.node_idx",
+                "std.chain.lock",
+                "std.chain.yield_now",
+                "std.chain.focus_count",
+                "std.env.tick",
+                "std.fs.read_to_str",
+                "std.fs.write_file",
+                "std.fs.exists",
+                "std.fs.mkdir_p",
+                "std.fs.open",
+                "std.process.exec",
+                "std.host.query",
+                "std.host.query_str",
+                "std.host.set",
+                "std.host.event",
+                "std.num.wrapping_add",
+                "std.num.saturating_add",
+                "std.fmt.fmt",
+                "std.time.now",
+                "std.rand.shuffle",
+                "std.rt.mem_stats",
+                "std.rt.abort",
+            ],
+            "可绑定的 std 面（F40 接通的就是这一批）"
+        );
+        assert_eq!(
+            native_but_prose,
+            vec!["std.meta.type_name", "std.embed.Value", "std.rand.Rng", "std.coll.Vec", "std.coll.Map"],
+            "有运行时入口但 §10 那行不是 `f(…) -> T`，绑定面不许从散文里猜签名"
+        );
+        assert_eq!(
+            fn_shaped_without_native,
+            vec![
+                "std.math.abs",
+                "std.math.min",
+                "std.math.max",
+                "std.math.clamp",
+                "std.math.roundN",
+                "std.math.sqrt",
+                "std.math.pow",
+                "std.math.sin",
+                "std.math.cos",
+                "std.math.tan",
+                "std.math.log",
+                "std.math.ln",
+                "std.net.http_get",
+                "std.net.http_post",
+                "std.net.websocket_connect",
+                "std.host.is_available",
+                "std.num.checked_add",
+                "std.num.overflowing_add",
+                "std.num.powi",
+                "std.num.gcd",
+                "std.num.ilog2",
+                "std.num.from_str_radix",
+                "std.rt.panic_hook",
+                "std.rt.build_id",
+            ],
+            "形态符合但 §10 该行没有运行时入口 —— 含 D-50(b) 的 net 三条，接了绑定也仍是拒绝"
+        );
+        assert_eq!(
+            callable.len() + native_but_prose.len(),
+            STD.iter().filter(|i| i.native.is_some()).count(),
+            "带运行时入口的行必须被这两份名单分完"
+        );
     }
 }

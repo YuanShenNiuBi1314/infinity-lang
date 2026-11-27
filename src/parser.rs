@@ -13,7 +13,7 @@
 //! only reason a token can appear where the grammar forbids one.
 
 use crate::ast::*;
-use crate::diag::{Handler, Phase};
+use crate::diag::{Handler, LintConfig, Phase};
 use crate::lexer::Lexed;
 use crate::span::{FileId, SourceFile, Sources, Span};
 use crate::token::{Comment, CommentKind, Delim, Kind, Lit, Punct, Tok, Tree, Kw};
@@ -32,6 +32,38 @@ pub fn parse(sources: &Sources, file: FileId, lexed: &Lexed, handler: &mut Handl
     };
     let out = p.file(lexed.shebang.clone(), &lexed.build_constraint);
     out
+}
+
+/// Parse one type out of §10's **prose** signature text (BACKLOG F40). Stage [4] needs it because
+/// the `std` table stores `read_to_str(path) -> Result<String, IoErr>` as a string, and a second
+/// ad-hoc type grammar would let the table and the language disagree about what `Result<…>` means.
+/// Reusing §3 here means the only type parser in the toolchain answers that question.
+///
+/// `None` = this is not a type as §3 spells one (the §9.3 code set has no syntax code for a
+/// toolchain-internal parse, and inventing a diagnostic would be UB-024; the caller refuses
+/// explicitly instead).
+pub fn parse_type_text(text: &str) -> Option<Type> {
+    let mut sources = Sources::default();
+    let id = sources.add("§10-signature".to_string(), format!("{text}\n"));
+    let mut handler = Handler::new(LintConfig::default());
+    let lexed = crate::lexer::lex_file(&sources, id, &mut handler);
+    let ty = {
+        let mut p = P {
+            toks: lexed.toks.clone(),
+            pos: 0,
+            file: id,
+            src: sources.get(id),
+            comments: lexed.comments.clone(),
+            h: &mut handler,
+            stop: false,
+            closer_debts: 0,
+        };
+        p.ty()
+    };
+    if handler.has_errors() || matches!(ty.kind, TypeKind::Invalid) {
+        return None;
+    }
+    Some(ty)
 }
 
 struct P<'a> {

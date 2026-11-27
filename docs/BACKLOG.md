@@ -1558,7 +1558,7 @@
       现状 = 宽度一律按 `base_columns()` 逐码点算，tab 按 1 列计。
       认法：`grep -rn "	" examples/ conformance/cases/` 为空 ⇒ 这条今天不可测，**别**为它编造期望。
       验收：先决定「含 tab 的注释按几列」并把裁定写成本文件的偏差条目，再让测量走那条规则并配正反例。
-- [ ] F40 **任何 `import "std/…"` 都不产生绑定 ⇒ 整个 §10 的 std 面从 INFY 源码够不到**（F4 轮实测）：
+- [x] F40 **任何 `import "std/…"` 都不产生绑定 ⇒ 整个 §10 的 std 面从 INFY 源码够不到**（F4 轮实测）：
       阶段 [3] 的 `cli.rs:330` 是 `pkg::ImportSource::Std => {}` 空臂，`stdlib::std_packages()` / `lookup()` / `all_symbol_paths()`
       在 `stdlib.rs` 之外**零消费者**（只有 `nfkc_case_fold` 被 `pkg.rs:1182` 用）。后果：`import "std/fs" as fs;` 之后
       `fs.read_to_str("x.txt")` 吃 `E-0101 未声明的标识符 'fs'` + `E-0110 类型 <invalid> 没有方法 'read_to_str'`，
@@ -1568,6 +1568,14 @@
       验收：`import "std/fs" as fs;` + 一次 `fs.read_to_str(…)` 的模块在 `infy check` 里 exit **0**（`std` 是 §5.2 的强制依赖、§5.3 第 2 步的虚拟 module），
       成对锁点 = 有 native 的项解析成功、`std.net` 的三条仍按 D-50(b) 显式拒绝（**不许**因为接了绑定就把 net 变成假成功）；
       改动时把 `cli::tests::a_std_package_call_is_refused_and_never_faked` 的期望码集与 D-50(b) **一起**改掉，不许只放宽测试。
+      **cron-46 验收**：四条锁点全绿，release 命令级复验通过；net 三条各 `E-0202`，fs 合法调用 exit 0；偏差 **D-61**。阶段 [8] 未发射，新登记 **F72**。
+      **cron-46 验收**：四条锁点全绿，release 命令级复验通过；net 三条各 `E-0202`，fs 合法调用 exit 0；偏差 **D-61**。阶段 [8] 未发射，新登记 **F72**。
+- [ ] F72 **阶段 [8] 尚未发射 F40 已绑定的 std 调用**（F40 轮实测确认）：
+      阶段 [1]–[5] 已能解析 native + 调用形态的 23 项并检查参数/返回类型（偏差 **D-61**），
+      但 `codegen` 没有与 `stdlib::fn_sig` 对应的通用调用发射面。⇒ `infy check` 可以成功，
+      `infy build` 仍不能据此声称调用会生成或运行。验收：至少 `std.fs.read_to_str` 与
+      `std.chain.id` 从同一 release 二进制走通 check → build → run，生成 C 中出现对应 native 符号；
+      无 native 的 `std.net` 三条继续显式 `E-0202`，不得回退成假成功。
 - [ ] F41 **`dyn` 上转（强制转换）在阶段 [4] 缺失 ⇒ `dyn Trait` 唯一的构造入口不通**（F4 轮实测）：
       `let s: dyn Shape = Sq{ side: 1.0 };` 报 `E-0110 绑定类型不匹配：声明 Shape，实际 Sq`（诊断还把类型打成 `Shape` 而不是 `dyn Shape`），
       而 §4.1 明写 `dyn Trait` 是胖指针、§4.14 给了对象安全判据（`E-0167`）—— 规范要的是"具体类型 → `dyn T`"的隐式上转，
@@ -2411,6 +2419,11 @@
   在本轮调研中**没能定位到一手页面**（swift-guppy 两处 404、仓库搜索零命中）⇒ 不作为任何一条 G 的立论依据。
 
 ## 2. 当前指针
+
+> **cron-46 轮收尾（2026-11-28）：F40 勾 `[x]`，新登记 F72 未修；下一任务 = F41**。
+> F40 已把 `import "std/…"` 接进阶段 [4]（D-61）：native + 调用形态的 23 项可 check，net 三条显式 `E-0202`；
+> 基线 **619 → 622 passed / 0 failed**、check **0 warning**、release 命令级复验通过。F72（阶段 [8] 发射）留在队列，
+> 本轮不跳号；F58/F14 已完成，按顺序取 F41（`dyn` 上转）。
 
 > **cron-44 轮收尾（2026-10-19）：本轮交付 = 指针 ① 的欠账（回查 + 换数）+ 三条现状更正；F17/F19 保持 `[ ]`；本段取代上面 F18 轮那段的「下一轮」** ——
 > **① 已兑现**：欠账现算 = **0**（`git fetch origin toolchain` 后 `origin/toolchain` = 本地 HEAD = `6d8413b`，

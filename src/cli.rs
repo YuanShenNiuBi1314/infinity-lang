@@ -371,7 +371,22 @@ pub fn analyse(l: &mut Loaded) -> sema::Program {
                         );
                     }
                 }
-                pkg::ImportSource::Std => {}
+                pkg::ImportSource::Std => {
+                    // F40 (§5.3 step 2 + §10): the import binds a §10 package, so a path naming
+                    // anything outside §10.1–§10.14's closed list is a declared target that cannot
+                    // be obtained — §5.3 step 6's `E-0202`. The binding itself is built in
+                    // `sema::Checker::collect`; members resolve in stage [4].
+                    let pkg_name = import.path.strip_prefix("std/").unwrap_or("");
+                    if !pkg_name.is_empty() && !crate::stdlib::is_package(pkg_name) {
+                        let pos = l.sources.line_col(import.path_span).0;
+                        l.handler.emit(
+                            Diagnostic::new("E-0202", Phase::Name, *id, pos)
+                                .titled(format!("§10 没有 `std.{pkg_name}` 这个包"))
+                                .region(*id, pos.line, pos.column, pos.column + 1, "§10.1–§10.14 的 std 面是封闭列表")
+                                .help("改用 §10 列出的包（§5.3 第 2 步与第 6 步）"),
+                        );
+                    }
+                }
             }
         }
     }
@@ -4029,30 +4044,111 @@ fn main() { }
         );
     }
 
-    /// D-50(b)：`std.net` 的三条（`http_get`/`http_post`/`websocket_connect`）从 INFY 源码**够不到**，
-    /// 而 `infy check` 因此只能停在诊断档 —— 实测：`import "std/net" as net;` 与全限定
-    /// `std.net.http_get(…)` 都是 `E-0101 未声明的标识符` + `E-0110 类型 <invalid> 没有方法 …`、exit 2。
-    /// **拒绝的理由目前是错的**：真正的根因不是"net 未实现"，而是任何 `import "std/*"` 都不产生绑定，
-    /// 连有 native 的 `std.fs.read_to_str` 也吃同一对码（登记 BACKLOG F40）。所以这里的期望码集写的是
-    /// **现状**：修 F40 的那一轮必须把 D-50(b) 与本条的期望一起改掉，不许只把测试放宽。
+    /// D-50(b) 在 **F40 把绑定面接上之后**的样子：`std.net` 的三条仍是显式拒绝，但理由换成真的那一个。
+    /// 这条锁点原先期望的是 `E-0101 未声明的标识符` + `E-0110`，而那是 F40 的假账 —— 任何
+    /// `import "std/…"` 都不产生绑定，连有 native 入口的 `std.fs.read_to_str` 也吃同一对码。
+    /// 实测（本条）：三条 net 调用各一条 `E-0202`（§5.3 步骤 6「声明了但取不到物」），而同一模块里
+    /// `fs.read_to_str(…)` 与 `fs.exists(…)` 一条诊断都不产生。
     #[test]
     fn a_std_package_call_is_refused_and_never_faked() {
         let dir = scratch_module(
             "cli-f4-std",
             "",
             "#![infy_version = \"2.0\"]\n\npackage embed\n\nimport \"std/net\" as net;\nimport \"std/fs\" as fs;\n\n\
-             fn main() {\n    let a = net.http_get(\"https://example.com\");\n    let b = fs.read_to_str(\"x.txt\");\n}\n",
+             fn main() {\n    let a = net.http_get(\"https://example.com\");\n    let b = net.http_post(\"https://example.com\", \"\");\n    \
+             let c = net.websocket_connect(\"wss://example.com\");\n    let d = fs.read_to_str(\"x.txt\");\n    let e = fs.exists(\"x.txt\");\n}\n",
         );
         let v = check_verdict(&dir, &Scope::default()).expect("module loads");
         let es: Vec<String> = v.codes.iter().filter(|c| c.starts_with("E-")).cloned().collect();
         assert_eq!(
             es,
-            vec!["E-0101", "E-0110", "E-0101", "E-0110"],
-            "两条 std 调用各一对码，顺序随源码：{}",
+            vec!["E-0202", "E-0202", "E-0202"],
+            "net 的三条各一条 E-0202，有 native 的 fs 两条不许跟着报：{}",
+            v.rendered
+        );
+        assert!(
+            v.rendered.contains("§10 该行没有运行时入口"),
+            "拒绝必须指名理由，不许只剩一个码：{}",
             v.rendered
         );
         assert_eq!(v.exit, exit::DIAGNOSED, "够不到的 std 调用不许被判成通过");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BACKLOG **F40** 的验收本体：`import "std/fs" as fs;` + 一次 `fs.read_to_str(…)` 的模块在
+    /// `infy check` 里 exit **0**。三种写法一起带上，防「只修了 `as` 那一档」：§5.3 的 `as` 改名、
+    /// §5.3 的默认名（路径末段）、§5.3 步骤 2 那个不需要导入就存在的 `std` 根（§10 前言：内置虚拟
+    /// module）。具名实参 `path:` 一并锁住，因为 §10 的每行都写了参数名。
+    #[test]
+    fn an_imported_std_package_reaches_check_with_zero_diagnostics() {
+        let dir = scratch_module(
+            "cli-f40-bind",
+            "",
+            "#![infy_version = \"2.0\"]\n\npackage embed\n\nimport \"std/fs\" as fs;\nimport \"std/host\";\n\n\
+             fn via_names() {\n    let a = fs.read_to_str(\"x.txt\");\n    let b = fs.exists(\"x.txt\");\n    let c = host.query(\"k\");\n}\n\n\
+             fn via_root() {\n    let d = std.fs.mkdir_p(\"d\");\n    let e = std.chain.focus_count(\"t\");\n    \
+             let f = std.env.tick();\n    let g = std.host.query_str(\"k\");\n    let h = fs.read_to_str(path = \"x.txt\");\n}\n\nfn main() { }\n",
+        );
+        let v = check_verdict(&dir, &Scope::default()).expect("module loads");
+        assert_eq!(v.codes, Vec::<String>::new(), "§10 里有 native 的项现在应当写得出来：{}", v.rendered);
+        assert_eq!(v.exit, exit::OK, "F40 的验收是 exit 0，不是「少了几条」");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F40 的另一半：接通绑定面**不等于**什么都通过。九个形状各自单独成模块（一个模块一条真值），
+    /// 全部实测 `infy check` exit 2：§10 没有的包（导入面与根写法各一）、§10 该包没有的成员、
+    /// §10 写成散文的那一行（带 native 也不从散文里猜签名）、包名当值用、`as _` 不绑定（§5.3 的
+    /// blank import），再加 `E-0900` 的 arity 两档与 `E-0110` 的实参类型一档 —— 后三条证明 §10 的
+    /// 签名真进了检查，而不是只把名字放进作用域。
+    #[test]
+    fn the_std_binding_refuses_every_shape_it_cannot_deliver() {
+        let cases: Vec<(&str, &str, Vec<&str>)> = vec![
+            (
+                "cli-f40-unknown-pkg",
+                "import \"std/io\" as io;\n\nfn f() { let a = io.stdout(\"hi\"); }",
+                vec!["E-0202", "E-0101", "E-0110"],
+            ),
+            ("cli-f40-root-pkg", "fn f() { let a = std.io.stdout(\"hi\"); }", vec!["E-0202"]),
+            (
+                "cli-f40-unknown-member",
+                "import \"std/fs\" as fs;\n\nfn f() { let a = fs.read_all(\"x\"); }",
+                vec!["E-0110"],
+            ),
+            ("cli-f40-prose-row", "fn f() { let a = std.coll.Vec(1u32); }", vec!["E-0202"]),
+            (
+                "cli-f40-ns-as-value",
+                "import \"std/fs\" as fs;\n\nfn f() { let a = fs; }",
+                vec!["E-0110"],
+            ),
+            (
+                "cli-f40-blank-import",
+                "import \"std/fs\" as _;\n\nfn f() { let a = fs.exists(\"x\"); }",
+                vec!["E-0101", "E-0110"],
+            ),
+            (
+                "cli-f40-missing-arg",
+                "import \"std/fs\" as fs;\n\nfn f() { let a = fs.read_to_str(); }",
+                vec!["E-0900"],
+            ),
+            (
+                "cli-f40-extra-arg",
+                "import \"std/fs\" as fs;\n\nfn f() { let a = fs.read_to_str(\"x\", 1u32); }",
+                vec!["E-0900"],
+            ),
+            ("cli-f40-arg-type", "fn f() { let a = std.host.query(5u32); }", vec!["E-0110"]),
+        ];
+        for (name, body, want) in cases {
+            let dir = scratch_module(
+                name,
+                "",
+                &format!("#![infy_version = \"2.0\"]\n\npackage embed\n\n{body}\n\nfn main() {{ }}\n"),
+            );
+            let v = check_verdict(&dir, &Scope::default()).expect("module loads");
+            let es: Vec<String> = v.codes.iter().filter(|c| c.starts_with("E-")).cloned().collect();
+            assert_eq!(es, want, "{name}：期望的拒绝形态变了：{}", v.rendered);
+            assert_eq!(v.exit, exit::DIAGNOSED, "{name}：拒绝不许被判成通过");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// BACKLOG **F10**/**F51** 的端到端那一半：`infy check` 走的这条链（`check_verdict` = 阶段 [1]-[5]）
