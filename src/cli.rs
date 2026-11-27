@@ -37,6 +37,7 @@ use crate::{artifact, atrack, base64, borrow, codegen, conformance, derive, hir,
 /// because they *do* take a value, which is a parsing fact independent of whether one is honoured.
 const VALUE_OPTS: &[&str] = &[
     "--arg",
+    "--as",
     "--cc",
     "--derive",
     "--diag-json",
@@ -44,10 +45,92 @@ const VALUE_OPTS: &[&str] = &[
     "--macro",
     "--max-width",
     "--out",
+    "--profile",
+    "--py",
     "--runtime",
     "--stage",
     "--target",
+    "-o",
 ];
+
+const FLAG_OPTS: &[&str] = &[
+    "-V",
+    "--version",
+    "-h",
+    "--help",
+    "-w",
+    "--check",
+    "--strict",
+    "--deadlock",
+    "--lenient",
+    "-O0",
+    "-O1",
+    "-O2",
+    "-O3",
+    "-Oz",
+    "--reproducible",
+    "--verify-reproducible",
+    "--allow-toolchain-drift",
+    "--bench",
+    "--cov",
+    "--cache",
+    "--nodes",
+    "--canonical",
+    "--all-errors",
+    "--private",
+    "--off",
+];
+
+fn allowed_options(cmd: &str) -> &'static [&'static str] {
+    match cmd {
+        "check" => &["--strict", "--deadlock", "--lenient", "--target", "--diag-json"],
+        "build" => &[
+            "--target", "--cc", "--diag-json", "--out", "--runtime", "-O0", "-O1", "-O2", "-O3", "-Oz",
+            "--profile", "--reproducible", "--verify-reproducible", "--allow-toolchain-drift", "--lenient",
+        ],
+        "run" => &[
+            "--arg", "--feature", "--target", "--cc", "--out", "--runtime", "-O0", "-O1", "-O2", "-O3", "-Oz",
+            "--profile", "--reproducible", "--verify-reproducible", "--allow-toolchain-drift", "--lenient",
+        ],
+        "test" => &[
+            "--bench", "--cov", "--target", "--cc", "--out", "--runtime", "-O0", "-O1", "-O2", "-O3", "-Oz",
+            "--profile", "--reproducible", "--verify-reproducible", "--allow-toolchain-drift", "--lenient",
+        ],
+        "fmt" => &["-w", "--check", "--max-width"],
+        "expand" => &["--macro", "--derive", "--stage"],
+        "artifact" => &["--nodes"],
+        "ifbc" => &["--canonical", "--all-errors"],
+        "clean" => &["--cache"],
+        "doc" => &["-o", "--private"],
+        "ingest" => &["--as", "--py"],
+        "sumdb" => &["--off"],
+        "-V" | "--version" | "version" | "help" | "--help" | "-h" => &["-V", "--version", "-h", "--help"],
+        _ => &[],
+    }
+}
+
+fn validate_options(cmd: &str, rest: &[String]) -> Result<(), String> {
+    let allowed = allowed_options(cmd);
+    let mut i = 0;
+    while i < rest.len() {
+        let a = &rest[i];
+        if a != "-" && a.starts_with('-') {
+            if VALUE_OPTS.contains(&a.as_str()) {
+                if rest.get(i + 1).is_none() {
+                    return Err(format!("选项 `{a}` 后面缺少值"));
+                }
+                i += 1;
+            } else if !FLAG_OPTS.contains(&a.as_str()) {
+                return Err(format!("不认识开关 `{a}`"));
+            }
+            if !allowed.contains(&a.as_str()) && !matches!(a.as_str(), "-h" | "--help") {
+                return Err(format!("`infy {cmd}` 不认识开关 `{a}`"));
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
 
 /// `rest` minus the flags and the values they consume: the positional arguments (§13.4's `[mod]`,
 /// `[src.infy]`, `<artifact>`). Only the exact token counts as an option that consumes a value —
@@ -102,6 +185,12 @@ pub fn run(args: &[String]) -> i32 {
         rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1)).cloned()
     };
     let positional: Vec<String> = split_positional(&rest);
+    if cmd != "conformance" {
+        if let Err(message) = validate_options(cmd, &rest) {
+            eprintln!("error: {message}（§13.4；未声明或不属于当前命令的开关不会被静默忽略）");
+            return exit::GENERIC;
+        }
+    }
     match cmd {
         "-V" | "--version" | "version" => {
             println!("{}", crate::VERSION.banner());
@@ -2838,6 +2927,82 @@ mod tests {
     }
 
     #[test]
+    fn every_non_conformance_command_rejects_an_unknown_option_before_doing_work() {
+        for cmd in [
+            "init", "check", "build", "run", "test", "fmt", "expand", "mod", "toolchain", "target",
+            "artifact", "ifbc", "clean", "bench", "doc", "lib", "ingest", "lsp", "pack", "unpack",
+            "install", "sumdb", "database", "help", "version", "--help", "--version",
+        ] {
+            assert_eq!(
+                run(&argv(&[cmd, "--bogus-flag"])),
+                exit::GENERIC,
+                "`infy {cmd}` must reject the option before touching a module or build output"
+            );
+        }
+        let err = validate_options("check", &opts(&["examples/tour", "--bogus-flag"])).unwrap_err();
+        assert!(err.contains("--bogus-flag"), "the error must name the offending option: {err}");
+    }
+
+    #[test]
+    fn declared_options_are_not_misclassified_as_unknown_and_values_are_required() {
+        let expected_flags = [
+            "-V", "--version", "-h", "--help", "-w", "--check", "--strict", "--deadlock", "--lenient",
+            "-O0", "-O1", "-O2", "-O3", "-Oz", "--reproducible", "--verify-reproducible",
+            "--allow-toolchain-drift", "--bench", "--cov", "--cache", "--nodes", "--canonical",
+            "--all-errors", "--private", "--off",
+        ];
+        assert_eq!(FLAG_OPTS, expected_flags, "the accepted flag set must match §13.4 and the wired CLI extensions");
+        for flag in expected_flags {
+            let cmd = if matches!(flag, "--strict" | "--deadlock" | "--lenient" | "--diag-json") {
+                "check"
+            } else if matches!(flag, "-w" | "--check") {
+                "fmt"
+            } else if matches!(flag, "--bench" | "--cov") {
+                "test"
+            } else if matches!(flag, "--nodes") {
+                "artifact"
+            } else if matches!(flag, "--canonical" | "--all-errors") {
+                "ifbc"
+            } else if flag == "--cache" {
+                "clean"
+            } else if flag == "--private" {
+                "doc"
+            } else if matches!(flag, "-V" | "--version") {
+                "version"
+            } else if flag == "--off" {
+                "sumdb"
+            } else {
+                "build"
+            };
+            assert_eq!(validate_options(cmd, &opts(&[flag])), Ok(()), "known flag `{flag}`");
+        }
+        for opt in VALUE_OPTS {
+            let cmd = match *opt {
+                "--as" | "--py" => "ingest",
+                "--derive" | "--macro" | "--stage" => "expand",
+                "--max-width" => "fmt",
+                "--arg" | "--feature" => "run",
+                "-o" => "doc",
+                _ => "build",
+            };
+            assert_eq!(validate_options(cmd, &opts(&[opt, "VALUE"])), Ok(()), "known value option `{opt}`");
+            let err = validate_options(cmd, &opts(&[opt])).unwrap_err();
+            assert!(err.contains(opt) && err.contains("缺少值"), "missing value must name `{opt}`: {err}");
+        }
+        assert_eq!(validate_options("check", &opts(&["-", "--target=x"])), Err("不认识开关 `--target=x`".to_string()));
+        for (cmd, option) in [("fmt", "--target"), ("check", "--arg"), ("build", "--check"), ("fmt", "--strict")] {
+            let err = validate_options(cmd, &opts(&[option, "VALUE"])).unwrap_err();
+            assert!(err.contains(cmd) && err.contains(option), "wrong-command option must be named: {err}");
+        }
+    }
+
+    #[test]
+    fn conformance_keeps_its_own_option_parser() {
+        assert!(validate_options("conformance", &opts(&["--category", "2-lexical"])).is_err());
+        assert_eq!(run(&argv(&["conformance", "--category"])), exit::GENERIC);
+    }
+
+    #[test]
     fn unimplemented_commands_say_so_and_exit_1() {
         // no fake success: §13.4 exit 1 = generic failure, and the message names the missing stage.
         // `infy test` left this list in the C5 round (§5.9 harness); `infy bench` stayed, because
@@ -4203,8 +4368,8 @@ fn main() { }
         assert_eq!(
             sorted,
             vec![
-                "--arg", "--cc", "--derive", "--diag-json", "--feature", "--macro", "--max-width",
-                "--out", "--runtime", "--stage", "--target"
+                "--arg", "--as", "--cc", "--derive", "--diag-json", "--feature", "--macro", "--max-width",
+                "--out", "--profile", "--py", "--runtime", "--stage", "--target", "-o"
             ]
         );
     }
