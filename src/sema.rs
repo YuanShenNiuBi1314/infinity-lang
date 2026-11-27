@@ -734,7 +734,7 @@ impl<'a> Checker<'a> {
                 let associated = items.iter().filter(|i| matches!(i.kind, ItemKind::TypeAlias { .. })).map(|i| i.name().to_string()).collect();
                 // §4.14 object safety
                 let object_safe_method = items.iter().find_map(|i| match &i.kind {
-                    ItemKind::Fn { sig, .. } if !sig.generics.is_empty() || sig.params.iter().any(|p| p.name == "_" && format!("{:?}", p.ty.kind).contains("Self")) || sig.ret.as_ref().map(|r| format!("{:?}", r.kind).contains("SelfTy")).unwrap_or(false) => Some(sig.name.clone()),
+                    ItemKind::Fn { sig, .. } if !method_is_object_safe(sig) => Some(sig.name.clone()),
                     _ => None,
                 });
                 let object_safe = object_safe_method.is_none();
@@ -742,7 +742,7 @@ impl<'a> Checker<'a> {
                 self.prog.traits.push(TraitInfo { name: name.clone(), module: self.manifest_module.clone(), methods, associated, is_unsafe: *is_unsafe, object_safe, object_safe_method });
                 self.prog.by_path.insert((package.to_string(), name.clone()), ResolvedItem::Trait(idx));
                 if !object_safe && it.attrs.iter().any(|a| a.name() == "object_safe_required") {
-                    self.emit("E-0167", span, "trait 非对象安全", name, Some("泛型方法或 Self 返回类型使 dyn 不可用（§4.14）".into()), None);
+                    self.emit("E-0167", span, "trait 非对象安全", name, Some("泛型方法、Self 返回类型或不可分发方法使 dyn 不可用（§4.14）".into()), None);
                 }
             }
             ItemKind::Const { name, ty, init, .. } => {
@@ -2791,6 +2791,57 @@ fn type_base_name(t: &Ty) -> String {
     }
 }
 
+fn is_self_type(t: &Type) -> bool {
+    matches!(&t.kind, TypeKind::Named { path, .. } if path.len() == 1 && path[0] == "Self")
+}
+
+fn type_mentions_self(t: &Type) -> bool {
+    match &t.kind {
+        TypeKind::Named { path, args } => path.first().map(String::as_str) == Some("Self") || args.iter().any(type_mentions_self),
+        TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => type_mentions_self(inner),
+        TypeKind::Array { inner, .. } | TypeKind::Slice { inner } => type_mentions_self(inner),
+        TypeKind::Dyn { bounds, .. } => bounds.iter().any(|b| b.args.iter().any(type_mentions_self)),
+        TypeKind::FnPtr { params, ret } => params.iter().any(type_mentions_self) || ret.as_ref().map(|t| type_mentions_self(t)).unwrap_or(false),
+        TypeKind::Tuple(items) => items.iter().any(type_mentions_self),
+        TypeKind::Prim(_) | TypeKind::Never | TypeKind::Invalid => false,
+    }
+}
+
+fn type_needs_self_layout(t: &Type) -> bool {
+    match &t.kind {
+        TypeKind::Named { path, args } => path.first().map(String::as_str) == Some("Self") || args.iter().any(type_needs_self_layout),
+        TypeKind::Ref { .. } | TypeKind::Ptr { .. } => false,
+        TypeKind::Array { inner, .. } | TypeKind::Slice { inner } => type_needs_self_layout(inner),
+        TypeKind::Dyn { bounds, .. } => bounds.iter().any(|b| b.args.iter().any(type_needs_self_layout)),
+        TypeKind::FnPtr { params, ret } => params.iter().any(type_needs_self_layout) || ret.as_ref().map(|t| type_needs_self_layout(t)).unwrap_or(false),
+        TypeKind::Tuple(items) => items.iter().any(type_needs_self_layout),
+        TypeKind::Prim(_) | TypeKind::Never | TypeKind::Invalid => false,
+    }
+}
+
+fn method_excluded_by_sized(sig: &FnSig) -> bool {
+    sig.where_preds.iter().any(|p| is_self_type(&p.ty) && p.bounds.iter().any(|b| {
+        !b.negated && b.path.last().map(String::as_str) == Some("Sized")
+    }))
+}
+
+fn method_is_object_safe(sig: &FnSig) -> bool {
+    if !sig.generics.is_empty() {
+        return false;
+    }
+    if method_excluded_by_sized(sig) {
+        return true;
+    }
+    let Some(receiver) = sig.params.first() else { return false };
+    let dispatchable_receiver = receiver.name == "self" && match &receiver.ty.kind {
+        TypeKind::Ref { inner, .. } => is_self_type(inner) || matches!(&inner.kind, TypeKind::Named { path, .. } if path.len() == 1 && path[0] == "self"),
+        _ => false,
+    };
+    dispatchable_receiver
+        && !sig.ret.as_ref().map(type_mentions_self).unwrap_or(false)
+        && !sig.params.iter().skip(1).any(|p| type_needs_self_layout(&p.ty))
+}
+
 fn substitute_self(t: &Ty, self_ty: &Ty) -> Ty {
     match t {
         Ty::Named(n) if n == "Self" || n == "self" => self_ty.clone(),
@@ -3410,6 +3461,30 @@ mod tests {
     fn dyn_upcast_still_rejects_an_object_unsafe_trait() {
         let src = "trait Generic { fn make<T>(&self) -> u32; }\nstruct S { }\nimpl Generic for S { fn make<T>(&self) -> u32 { 0 } }\nfn f() { let s: dyn Generic = S { }; }";
         assert!(got(src, "E-0167"), "{:?}", diags(src));
+    }
+
+    #[test]
+    fn dyn_object_safety_rejects_non_dispatchable_methods() {
+        let mut missed = Vec::new();
+        for method in [
+            "fn by_value(self) -> u32",
+            "fn same(x: Self) -> u32",
+            "fn make() -> Self",
+            "fn create() -> u32",
+        ] {
+            let impl_method = method.replace("Self", "S");
+            let body = if method.contains("-> Self") { "S { }" } else { "0" };
+            let src = format!("trait T {{ {method}; }}\nstruct S {{ }}\nimpl T for S {{ {impl_method} {{ {body} }} }}\nfn f() {{ let s: dyn T = S {{ }}; }}");
+            if errors(&src) != vec!["E-0167"] {
+                missed.push((method, diags(&src)));
+            }
+        }
+        assert!(missed.is_empty(), "non-dispatchable methods accepted: {missed:?}");
+    }
+
+    #[test]
+    fn dyn_object_safety_accepts_reference_receivers_and_sized_exemption() {
+        clean("trait T { fn a(&self) -> u32; fn b(&mut self) -> u32; fn make() -> Self where Self: Sized; }\nstruct S { }\nimpl T for S { fn a(&self) -> u32 { 0 } fn b(&mut self) -> u32 { 0 } fn make() -> S { S { } } }\nfn f() { let s: dyn T = S { }; }");
     }
 
     #[test]

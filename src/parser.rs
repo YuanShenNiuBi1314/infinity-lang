@@ -1207,9 +1207,10 @@ impl<'a> P<'a> {
         let start = self.peek().span.start;
         // receiver shorthand: `self`, `&self`, `&'a self`, `&mut self` (§4.14 receiver ladder)
         if matches!(self.peek().kind, Kind::Keyword(Kw::SelfVal)) || (self.at_p(Punct::Amp) && matches!(self.nth(1).kind, Kind::Keyword(Kw::SelfVal))) || (self.at_p(Punct::Amp) && self.nth(1).is_kw(Kw::Mut) && self.nth(2).is_kw(Kw::SelfVal)) || (self.at_p(Punct::Amp) && matches!(self.nth(1).kind, Kind::Lifetime(_))) {
+            let by_ref = self.eat_p(Punct::Amp);
             let mut lifetime = None;
             let mut mutable = false;
-            if self.eat_p(Punct::Amp) {
+            if by_ref {
                 if let Kind::Lifetime(l) = self.peek().kind.clone() {
                     self.bump();
                     lifetime = Some(l);
@@ -1218,7 +1219,8 @@ impl<'a> P<'a> {
             }
             let self_tok = self.peek().clone();
             self.bump();
-            let ty = if mutable || lifetime.is_some() {
+            // Object safety must distinguish `&self` from by-value `self`.
+            let ty = if by_ref {
                 Type {
                     kind: TypeKind::Ref { lifetime, mutable, inner: Box::new(Type { kind: TypeKind::Named { path: vec!["Self".to_string()], args: Vec::new() }, span: self_tok.span }) },
                     span: self_tok.span,
@@ -1470,6 +1472,20 @@ impl<'a> P<'a> {
                     self.syntax_err(&tt, "trait 名");
                 }
                 Type { kind: TypeKind::Dyn { path, bounds }, span: Span::new(self.file, start, self.prev_end()) }
+            }
+            Kind::Keyword(Kw::SelfTy) => {
+                self.bump();
+                let mut path = vec!["Self".to_string()];
+                while (self.at_p(Punct::ColonColon) || self.at_p(Punct::Dot))
+                    && (self.nth(1).ident().is_some() || matches!(self.nth(1).kind, Kind::Keyword(Kw::SelfTy)))
+                {
+                    self.bump();
+                    let s = self.peek().ident().unwrap_or("Self").to_string();
+                    self.bump();
+                    path.push(s);
+                }
+                let args = if self.at_p(Punct::Lt) { self.generic_args() } else { Vec::new() };
+                Type { kind: TypeKind::Named { path, args }, span: Span::new(self.file, start, self.prev_end()) }
             }
             Kind::Keyword(k) if k.is_prim_type() => {
                 self.bump();
@@ -2945,6 +2961,23 @@ mod tests {
         } else {
             panic!("expected fn");
         }
+    }
+
+    #[test]
+    fn receiver_shorthand_preserves_the_reference_shape() {
+        let (ast, codes) = parse_str("trait T { fn a(&self); fn b(&mut self); fn c(self); fn d(x: Self); }\n");
+        assert!(codes.is_empty(), "{codes:?}");
+        let ItemKind::Trait { items, .. } = &ast.items[0].kind else { panic!("expected trait") };
+        let params: Vec<_> = items.iter().map(|item| match &item.kind {
+            ItemKind::Fn { sig, .. } => &sig.params[0],
+            _ => panic!("expected method"),
+        }).collect();
+        assert!(matches!(&params[0].ty.kind, TypeKind::Ref { mutable: false, inner, .. }
+            if matches!(&inner.kind, TypeKind::Named { path, .. } if path == &["Self".to_string()])));
+        assert!(matches!(&params[1].ty.kind, TypeKind::Ref { mutable: true, inner, .. }
+            if matches!(&inner.kind, TypeKind::Named { path, .. } if path == &["Self".to_string()])));
+        assert!(matches!(&params[2].ty.kind, TypeKind::Named { path, .. } if path == &["self".to_string()]));
+        assert!(matches!(&params[3].ty.kind, TypeKind::Named { path, .. } if path == &["Self".to_string()]), "{:?}", params[3].ty.kind);
     }
 
     #[test]

@@ -21,6 +21,10 @@ CASES = [
     ("upcast", PREFIX + 'trait Shape { fn area(&self) -> f32; }\nstruct Sq { side: f32 }\nimpl Shape for Sq { fn area(&self) -> f32 { 1.0f32 } }\nfn f() { let s: dyn Shape = Sq { side: 1.0f32 }; }\nfn main() {}\n'),
     ("no_impl", PREFIX + 'trait Shape { fn area(&self) -> f32; }\nstruct Sq { side: f32 }\nfn f() { let s: dyn Shape = Sq { side: 1.0f32 }; }\nfn main() {}\n'),
     ("object_unsafe", PREFIX + 'trait Generic { fn make<T>(&self) -> u32; }\nstruct S {}\nimpl Generic for S { fn make<T>(&self) -> u32 { 0 } }\nfn f() { let s: dyn Generic = S {}; }\nfn main() {}\n'),
+    ("by_value_self", PREFIX + 'trait Dispatch { fn take(self) -> u32; }\nstruct S {}\nimpl Dispatch for S { fn take(self) -> u32 { 0 } }\nfn f() { let s: dyn Dispatch = S {}; }\nfn main() {}\n'),
+    ("named_self", PREFIX + 'trait Dispatch { fn same(x: Self) -> u32; }\nstruct S {}\nimpl Dispatch for S { fn same(x: S) -> u32 { 0 } }\nfn f() { let s: dyn Dispatch = S {}; }\nfn main() {}\n'),
+    ("self_return", PREFIX + 'trait Dispatch { fn make() -> Self; }\nstruct S {}\nimpl Dispatch for S { fn make() -> S { S {} } }\nfn f() { let s: dyn Dispatch = S {}; }\nfn main() {}\n'),
+    ("no_receiver", PREFIX + 'trait Dispatch { fn create() -> u32; }\nstruct S {}\nimpl Dispatch for S { fn create() -> u32 { 0 } }\nfn f() { let s: dyn Dispatch = S {}; }\nfn main() {}\n'),
     ("not_a_trait", PREFIX + 'struct Shape { side: f32 }\nfn f() { let s: dyn Shape = Shape { side: 1.0f32 }; }\nfn main() {}\n'),
 ]
 
@@ -67,8 +71,13 @@ def main():
             ok = rc == 2 and codes == ["E-0110"] and "声明 dyn Shape，实际 Sq" in out
         elif name == "object_unsafe":
             ok = rc == 2 and codes == ["E-0167"] and "dyn Generic::make" in out
-        else:
+        elif name in {"by_value_self", "named_self", "self_return", "no_receiver"}:
+            method = {"by_value_self": "take", "named_self": "same", "self_return": "make", "no_receiver": "create"}[name]
+            ok = rc == 2 and codes == ["E-0167"] and f"dyn Dispatch::{method}" in out
+        elif name == "not_a_trait":
             ok = rc == 2 and codes == ["E-0131"]
+        else:
+            ok = False
         fails += 0 if ok else 1
         lines.append("%s check %s rc=%d codes=%s" % ("PASS" if ok else "FAIL", name, rc, ",".join(codes)))
         if not ok:
