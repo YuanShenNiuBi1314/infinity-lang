@@ -1272,8 +1272,9 @@ F4 的验收是"要么实现，要么在本文档保持明确记录，不许静�
    没有装 vtable 的槽位 ⇒ **跨 `.infib` 的 `dyn` 链接不是本实现现在能做的声称**。
    实测：`fn f(x: dyn Shape) { }` 配入口链 —— 阶段 [1]-[5] **过得去**（`infy check` exit 0），拒绝发生在 [8]：
    `error: codegen: 'dyn Trait' 的 vtable 发射未实现 …`、`infy build` **exit 6**。
-   而 `let s: dyn Shape = Sq{ side: 1.0 };` 在阶段 [4] 就吃 `E-0110 绑定类型不匹配：声明 Shape，实际 Sq`
-   —— 缺的是**上转（强制转换）**，不是 vtable 发射；这一条拆出去登记 **F41**，不许把它误读成"[8] 的臂不可达所以偏移表白定"。
+   **F41 后现状**：`let s: dyn Shape = Sq{ side: 1.0f32 };` 已有真实 `impl Shape for Sq` 时，阶段 [4]
+   **exit 0**，绑定保留声明类型 `dyn Shape`；阶段 [8] 仍按本条以条款号拒绝 vtable 发射（exit 6）。
+   上转判据见 **D-62**；这不表示偏移表已经发射，也不表示 `.infib` 的 dyn 链接已实现。
    另记：C 侧的 `InfyDebugVt`（`runtime/infy_rt.h`，只有 `write` 一个指针）是 §6.7 derive 的 Debug 派发，
    与 `dyn` 表**不是同一个对象**，两份文档不许混称 "vtable"。
 
@@ -1306,6 +1307,27 @@ exit 1 + `usage()` 措辞）、`cli::tests::a_std_package_call_is_refused_and_ne
 （别名、默认名、根路径、具名实参全 exit 0）、`the_std_binding_refuses_every_shape_it_cannot_deliver`
 （九种拒绝形状）与 `a_std_package_call_is_refused_and_never_faked`（net 三条各一条 `E-0202`，
 同模块 fs 两条零诊断）。
+
+## D-62 F41 的具体类型 → `dyn Trait`：只接受对象安全 trait 的真实 impl，保留声明类型且不伪造 vtable 发射
+
+§4.1 把 `dyn Trait` 定为数据指针 + vtable 指针的胖指针，§4.14 要求对象不安全的使用点报 `E-0167`，
+但正文没有明确写出具体类型到 `dyn Trait` 的构造规则，和 §1.3/§4.2 的“零隐式转换”存在张力。
+本轮裁定为**有限上转**，不是开放隐式转换：
+
+1. **判据 = 对象安全 + 真实 impl**。目标 `Ty::Dyn(T)` 只能接受 `Ty::Named(C)`/`Ty::Adt(C)`，且 `T` 已声明、
+   对象安全，`Program::impls` 里存在 `impl T for C`。同名不再足够；没有匹配 impl 仍是 `E-0110`。
+2. **使用位置一致**。绑定、赋值、参数、返回值、结构体字段、数组元素与 `?` 的错误类型检查共用
+   `Checker::type_compatible`。成功上转后，`let` 绑定采用声明的 `Ty::Dyn(T)`，不能继续按初始化表达式的 `C` 收窄。
+3. **对象安全在使用点复检**。声明收集允许前向引用；收集完成后，非对象安全 trait 的 `dyn` 使用点报
+   `E-0167` 并点名首个违规方法，未知 trait 报 `E-0131`。两者返回 `Ty::Invalid`，避免再级联一条 `E-0110`。
+   诊断文本保留 `dyn` 限定词。
+4. **阶段边界不变**。F41 只接通阶段 [4] 的构造入口，不实现装箱、vtable 生成或跨 `.infib` 分发。codegen 必须保留
+   sema 的 dyn 声明类型，并由 D-50(c) 的既有拒绝臂以 `§4.1 / §7.7.7` 拒绝发射；不得生成一个伪装成 `Sq` 的成功产物。
+
+锁点 = `sema::tests` 的五条 `dyn_upcast_*`/`a_failed_dyn_binding_prints_the_dyn_qualifier`，
+`codegen::tests::a_dyn_upcast_reaches_the_vtable_refusal_after_pairing_impl_bodies`，以及 release 命令级
+`python3 scripts/f41-e2e.py --apply`：正例 check exit 0、build exit 6 且含条款号/vtable/D-50(c) 而无 E 码；
+无 impl 为 `E-0110`，泛型方法 trait 为 `E-0167`，非 trait 为 `E-0131`。
 
 ## D-51 F5 的四处规范没写或自相矛盾：`infy fmt` 根本没有路径参数、目录算一个 module 还是算一批文件、空集与不在 module 内怎么报、`infy expand --derive` 取值却没有入口 —— 全部定成确定实现
 

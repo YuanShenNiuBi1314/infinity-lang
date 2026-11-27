@@ -59,6 +59,12 @@ def main():
         endings[key] = ending
         boms[key] = bom
 
+    f41_readme_note = "；**F41 轮 +5** = 真实 impl 的 dyn 上转、同名反例、赋值/参数/返回/字段、对象安全与诊断限定词"
+    duplicated_note = f41_readme_note + f41_readme_note
+    if duplicated_note in texts["README"]:
+        texts["README"] = texts["README"].replace(duplicated_note, f41_readme_note, 1)
+        print("REPAIR README duplicate F41 note")
+
     rules = []
 
     def replace(key, old, new, count=1):
@@ -106,7 +112,7 @@ def main():
         "  步 1-12 逐条 `success` ⇒ 步 7 = **619 passed / 0 failed**、步 8 `cargo check --offline --lib` 告警 **0**、步 10 = rt **32387 assertions, 0 failures**、\n"
         "  步 11 = IFBC 两条链各 **180 asserts, 180 pass, 0 FAIL** 且 `cmp stubs.out real.out` 无差异、步 12 tour 产物 **227713**（宿主镜像 226562 + blob 1087 + 段尾 64；`run` stdout 0 字节 / `test` stdout 42 字节 / `--verify-reproducible` 两份都 227713）")
     replace("README", "🟡 **22 项独立单测**（A4 轮补：", "🟡 **45 项独立单测**（A4 轮补：")
-    replace("README", "）；`?` 展开、elision", "；**F41 轮 +5** = 真实 impl 的 dyn 上转、同名反例、赋值/参数/返回/字段、对象安全与诊断限定词）；`?` 展开、elision")
+    replace("README", "`goto`/`start`）；`?` 展开、elision", "`goto`/`start`" + f41_readme_note + "）；`?` 展开、elision")
     replace("README", "**32382 assertions / 0 failures**（0 error / 0 warning，链的是生产", "**32387 assertions / 0 failures**（F18 轮 32382 → 32387；0 error / 0 warning，链的是生产")
     replace("README",
         "**32382 assertions / 0 failures**（B1 轮收敛，`-Wall -Wextra` 零告警；**F12 轮 32340 → 32353、F17 轮 32353 → 32382** = `infy_cleanup_cancel` 的四组；C3 轮起其中 27 项是把 **Rust 写入器**的",
