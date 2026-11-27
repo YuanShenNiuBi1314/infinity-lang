@@ -1320,14 +1320,20 @@ exit 1 + `usage()` 措辞）、`cli::tests::a_std_package_call_is_refused_and_ne
    `Checker::type_compatible`。成功上转后，`let` 绑定采用声明的 `Ty::Dyn(T)`，不能继续按初始化表达式的 `C` 收窄。
 3. **对象安全在使用点复检**。声明收集允许前向引用；收集完成后，非对象安全 trait 的 `dyn` 使用点报
    `E-0167` 并点名首个违规方法，未知 trait 报 `E-0131`。两者返回 `Ty::Invalid`，避免再级联一条 `E-0110`。
-   诊断文本保留 `dyn` 限定词。
+   诊断文本保留 `dyn` 限定词。具体判据：方法不得有泛型参数；接收者必须是 `&self`/`&mut self`，按值 `self`、
+   无接收者方法均不可分发；返回类型递归出现 `Self` 即拒绝；其余参数递归需要 `Self` 布局时拒绝，纯引用/指针
+   包裹的 `Self` 不要求布局。`where Self: Sized` 方法从 dyn 分发面排除，不因此使 trait 非对象安全。
+   parser 保留 `&self` 与 `self` 的 AST 形状，并把 `Self` 解析为 `Named("Self")` 而非 primitive。
 4. **阶段边界不变**。F41 只接通阶段 [4] 的构造入口，不实现装箱、vtable 生成或跨 `.infib` 分发。codegen 必须保留
    sema 的 dyn 声明类型，并由 D-50(c) 的既有拒绝臂以 `§4.1 / §7.7.7` 拒绝发射；不得生成一个伪装成 `Sq` 的成功产物。
 
-锁点 = `sema::tests` 的五条 `dyn_upcast_*`/`a_failed_dyn_binding_prints_the_dyn_qualifier`，
-`codegen::tests::a_dyn_upcast_reaches_the_vtable_refusal_after_pairing_impl_bodies`，以及 release 命令级
-`python3 scripts/f41-e2e.py --apply`：正例 check exit 0、build exit 6 且含条款号/vtable/D-50(c) 而无 E 码；
-无 impl 为 `E-0110`，泛型方法 trait 为 `E-0167`，非 trait 为 `E-0131`。
+锁点 = `sema::tests` 的 dyn 上转各兼容入口、`a_failed_dyn_binding_prints_the_dyn_qualifier`、
+`dyn_object_safety_rejects_non_dispatchable_methods`、`dyn_object_safety_accepts_reference_receivers_and_sized_exemption`，
+`parser::tests::receiver_shorthand_preserves_the_reference_shape`，以及
+`codegen::tests::a_dyn_upcast_reaches_the_vtable_refusal_after_pairing_impl_bodies`。release 命令级
+`python3 scripts/f41-e2e.py --apply` 共 9 项全 PASS：正例 check exit 0、build exit 6 且含条款号/vtable/D-50(c)
+而无 E 码；无 impl 为 `E-0110`；泛型方法、按值 `self`、具名 `Self` 参数、`Self` 返回、无接收者方法各为
+`E-0167` 且点名方法；非 trait 为 `E-0131`。
 
 ## D-51 F5 的四处规范没写或自相矛盾：`infy fmt` 根本没有路径参数、目录算一个 module 还是算一批文件、空集与不在 module 内怎么报、`infy expand --derive` 取值却没有入口 —— 全部定成确定实现
 

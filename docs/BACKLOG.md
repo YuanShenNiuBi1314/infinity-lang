@@ -1579,12 +1579,13 @@
 - [x] F41 **`dyn` 上转（强制转换）在阶段 [4] 已接通**（F4 轮定位，F41/cron-47 修复）：
       `let s: dyn Shape = Sq{ side: 1.0 };` 报 `E-0110 绑定类型不匹配：声明 Shape，实际 Sq`（诊断还把类型打成 `Shape` 而不是 `dyn Shape`），
       而 §4.1 明写 `dyn Trait` 是胖指针、§4.14 给了对象安全判据（`E-0167`）—— 规范要的是"具体类型 → `dyn T`"的隐式上转，
-      本实现的 `sema::type_compatible` 只有 `(Ty::Dyn(d), Ty::Adt(a)) | (Ty::Dyn(d), Ty::Named(a)) => d == a`（`sema.rs:2290`）这一条**同名**判据，
+      修前本实现的 `sema::type_compatible` 只有 `(Ty::Dyn(d), Ty::Adt(a)) | (Ty::Dyn(d), Ty::Named(a)) => d == a`（`sema.rs:2290`）这一条**同名**判据，
       没有任何装箱/上转臂。⇒ 与 D-50(c) 是两件事：**偏移表已定，缺的是"造出一个 dyn 值"的入口**，
       不许把 F41 当成"vtable 发射未实现"的重复登记。
       验收：`let s: dyn Shape = Sq{ side: 1.0f32 };` 在 `infy check` exit 0 且 `E-0167` 的对象安全检查照旧生效（负例 = 泛型方法的 trait 仍被拒），
       随后 `infy build` 仍按 D-50(c) 以条款号拒绝发射（= `codegen::tests::a_dyn_type_is_refused_at_build_by_name` 的形状）。
-      **cron-47 验收**：真实 impl 上转 check exit 0；泛型方法 trait 仍 `E-0167`；build exit 6，按 D-50(c) 以 `§4.1 / §7.7.7` 拒绝 vtable 发射且无 E 码。偏差 **D-62**；实现提交 `e29f565594c5de31faafd9b40c89e22c20ee3bb6`。
+      **cron-47 首轮验收**：真实 impl 上转 check exit 0；泛型方法 trait 仍 `E-0167`；build exit 6，按 D-50(c) 以 `§4.1 / §7.7.7` 拒绝 vtable 发射且无 E 码。偏差 **D-62**；实现提交 `e29f565594c5de31faafd9b40c89e22c20ee3bb6`。
+      **cron-47 复核纠正**：parser 保留接收者引用形状与 `SelfTy`；按值 `self`、具名 `Self` 参数、`Self` 返回、无接收者方法均拒绝，`where Self: Sized` 正确豁免。库测试 **628 → 631/0**（`sema` 45→47、`parser` 15→16），release **9/9 PASS**；纠正提交 `bff38144adbfe28726c9b7dbf91ba20d49de36d4`。
 - [ ] F42 **`impl` 方法体里 `self.field` 恒 `E-0110` ⇒ 方法在源码里不可写**（F4 轮实测）：
       `struct Pt { pub x: u32 }` + `impl Pt { fn get(&self) -> u32 { self.x } }` ⇒ `error[E-0110]: 无法解析字段 'x'`，
       `&self` / `&mut self` / `self` 三种接收者**全中**（`mut self` 另吃 `E-0020 保留字作参数名`）；诊断的 note 还错指到 §4.6"env 字段集合封闭"。
@@ -2423,7 +2424,7 @@
 
 > **cron-47 轮收尾（2026-11-28）：F41 勾 `[x]`，下一任务 = F42；F72 仍未修**。
 > F41 已把对象安全 trait 的真实 impl 上转接进阶段 [4]（D-62），声明类型保留为 `dyn`；阶段 [8] 仍按 D-50(c) 拒绝发射。
-> 基线 **622 → 628 passed / 0 failed**、check **0 warning**、release 正反例与 tour/C/conformance 回归通过。
+> 基线 **622 → 631 passed / 0 failed**（首轮 628，复核 +3）、check **0 warning**、release **9/9** 与 tour/C/conformance 回归通过。
 > 本轮不跳号；按顺序取 F42（`impl` 方法体里的 `self.field`），不得把 F41 读成 vtable 已实现。
 
 > **cron-44 轮收尾（2026-10-19）：本轮交付 = 指针 ① 的欠账（回查 + 换数）+ 三条现状更正；F17/F19 保持 `[ ]`；本段取代上面 F18 轮那段的「下一轮」** ——
