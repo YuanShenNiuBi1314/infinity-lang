@@ -314,6 +314,11 @@ impl<'a> Cg<'a> {
             let v = spans.entry(*id).or_default();
             for it in &pf.items {
                 v.push((it.span.start, it));
+                if let ItemKind::Impl { items, .. } = &it.kind {
+                    for method in items {
+                        v.push((method.span.start, method));
+                    }
+                }
             }
         }
         let mut bodies: BTreeMap<usize, &'a Block> = BTreeMap::new();
@@ -1713,6 +1718,7 @@ impl<'a> Cg<'a> {
             None => None,
         };
         let ty = match (v.as_ref().map(|x| x.ty.clone()), declared) {
+            (Some(_), Some(t @ Ty::Dyn(_))) => t,
             (Some(t), _) => t,
             (None, Some(t)) => t,
             (None, None) => {
@@ -4804,6 +4810,15 @@ mod tests {
             .join("\n");
         assert!(e.contains("§4.1") && e.contains("vtable"), "拒绝要指名条款与缺的东西：{e}");
         assert!(!e.contains("E-0"), "未实现的发射不许伪装成语义诊断：{e}");
+    }
+
+    #[test]
+    fn a_dyn_upcast_reaches_the_vtable_refusal_after_pairing_impl_bodies() {
+        let e = emit_try("trait Shape {\n    fn area(&self) -> f32;\n}\nstruct Sq { side: f32 }\nimpl Shape for Sq {\n    fn area(&self) -> f32 { 1.0f32 }\n}\nfn f() { let s: dyn Shape = Sq { side: 1.0f32 }; }\n")
+            .unwrap_err()
+            .join("\n");
+        assert!(e.contains("§4.1") && e.contains("vtable"), "{e}");
+        assert!(!e.contains("找不到") && !e.contains("E-0"), "{e}");
     }
 
     /// §7.6.1: a `;`-bodied declaration that no `#[link]` block claims has no wrapper, so calling it

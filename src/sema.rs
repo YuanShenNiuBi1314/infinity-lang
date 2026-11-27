@@ -66,7 +66,8 @@ impl Ty {
             Ty::Unit => "()".into(),
             Ty::Str => "str".into(),
             Ty::String => "String".into(),
-            Ty::Named(n) | Ty::Adt(n) | Ty::Generic(n) | Ty::Dyn(n) => n.clone(),
+            Ty::Named(n) | Ty::Adt(n) | Ty::Generic(n) => n.clone(),
+            Ty::Dyn(n) => format!("dyn {n}"),
             Ty::Ref { inner, mutable, .. } => format!("&{}mut {}", if *mutable { "" } else { "" }, inner.text()).replace("mut ", if *mutable { "mut " } else { "" }),
             Ty::Ptr { inner, mutable } => format!("*{} {}", if *mutable { "mut" } else { "const" }, inner.text()),
             Ty::Array { inner, n } => format!("[{}; {n}]", inner.text()),
@@ -200,6 +201,7 @@ pub struct TraitInfo {
     pub associated: Vec<String>,
     pub is_unsafe: bool,
     pub object_safe: bool,
+    pub object_safe_method: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -360,6 +362,7 @@ pub struct Checker<'a> {
     /// same root cause prints twice — the dual resolution that also prints `E-0062` twice today
     /// (BACKLOG F52).
     unresolved_ty_spans: HashSet<(FileId, u32, u32)>,
+    collecting: bool,
 }
 
 impl<'a> Checker<'a> {
@@ -370,7 +373,7 @@ impl<'a> Checker<'a> {
             chain_nodes: Vec::new(), cur_node: 0, cur_chain: None, closure_counter: 0, manifest_module: module.to_string(), in_unsafe: false,
             a_track_declared: false, b_track_versions: Vec::new(), link_unit_names: Vec::new(),
             cur_link_unit: None,
-            unresolved_ty_spans: HashSet::new(),
+            unresolved_ty_spans: HashSet::new(), collecting: false,
         }
     }
 
@@ -484,7 +487,27 @@ impl<'a> Checker<'a> {
             TypeKind::Tuple(v) if v.is_empty() => Ty::Unit,
             TypeKind::Tuple(v) => Ty::Tuple(v.iter().map(|t| self.ty_from_ast(t, generics)).collect()),
             TypeKind::FnPtr { params, ret } => Ty::Fn { params: params.iter().map(|t| self.ty_from_ast(t, generics)).collect(), ret: ret.as_ref().map(|r| Box::new(self.ty_from_ast(r, generics))) },
-            TypeKind::Dyn { path, .. } => Ty::Dyn(path.join("::")),
+            TypeKind::Dyn { path, .. } => {
+                let name = path.join("::");
+                if self.collecting {
+                    return Ty::Dyn(name);
+                }
+                let key = (t.span.file, t.span.start, t.span.end);
+                if self.unresolved_ty_spans.insert(key) {
+                    if let Some(tr) = self.prog.traits.iter().find(|tr| tr.name == name) {
+                        if !tr.object_safe {
+                            let method = tr.object_safe_method.as_deref().unwrap_or("未知方法");
+                            self.emit("E-0167", t.span, "trait 非对象安全", format!("dyn {name}::{method}"), Some("泛型方法、Self 返回类型或不可分发方法使 dyn 不可用（§4.14）".into()), Some("移除该方法或把 trait 拆开".into()));
+                        }
+                    } else {
+                        self.emit("E-0131", t.span, "类型无法解析", format!("dyn {name}"), Some(format!("`{name}` 不是已声明的 trait（§4.1/§4.14）")), None);
+                    }
+                }
+                match self.prog.traits.iter().find(|tr| tr.name == name) {
+                    Some(tr) if tr.object_safe => Ty::Dyn(name),
+                    _ => Ty::Invalid,
+                }
+            }
             TypeKind::Never => Ty::Never,
             TypeKind::Invalid => Ty::Invalid,
         }
@@ -614,6 +637,7 @@ impl<'a> Checker<'a> {
     /// Pass 1: register every item so forward references resolve (§5.4 makes order observable but
     /// not restrictive for declarations).
     pub fn collect(&mut self, files: &[(FileId, String, ParsedFile)]) {
+        self.collecting = true;
         for (file, package, pf) in files {
             self.file = *file;
             self.package = package.clone();
@@ -638,6 +662,7 @@ impl<'a> Checker<'a> {
                 self.collect_item(it, package);
             }
         }
+        self.collecting = false;
     }
 
     fn collect_item(&mut self, it: &Item, package: &str) {
@@ -708,12 +733,13 @@ impl<'a> Checker<'a> {
                 let methods = items.iter().map(|i| i.name().to_string()).collect();
                 let associated = items.iter().filter(|i| matches!(i.kind, ItemKind::TypeAlias { .. })).map(|i| i.name().to_string()).collect();
                 // §4.14 object safety
-                let object_safe = items.iter().all(|i| match &i.kind {
-                    ItemKind::Fn { sig, .. } => sig.generics.is_empty() && !sig.params.iter().any(|p| p.name == "_" && format!("{:?}", p.ty.kind).contains("Self")) && !(sig.ret.as_ref().map(|r| format!("{:?}", r.kind).contains("SelfTy")).unwrap_or(false)),
-                    _ => true,
+                let object_safe_method = items.iter().find_map(|i| match &i.kind {
+                    ItemKind::Fn { sig, .. } if !sig.generics.is_empty() || sig.params.iter().any(|p| p.name == "_" && format!("{:?}", p.ty.kind).contains("Self")) || sig.ret.as_ref().map(|r| format!("{:?}", r.kind).contains("SelfTy")).unwrap_or(false) => Some(sig.name.clone()),
+                    _ => None,
                 });
+                let object_safe = object_safe_method.is_none();
                 let idx = self.prog.traits.len();
-                self.prog.traits.push(TraitInfo { name: name.clone(), module: self.manifest_module.clone(), methods, associated, is_unsafe: *is_unsafe, object_safe });
+                self.prog.traits.push(TraitInfo { name: name.clone(), module: self.manifest_module.clone(), methods, associated, is_unsafe: *is_unsafe, object_safe, object_safe_method });
                 self.prog.by_path.insert((package.to_string(), name.clone()), ResolvedItem::Trait(idx));
                 if !object_safe && it.attrs.iter().any(|a| a.name() == "object_safe_required") {
                     self.emit("E-0167", span, "trait 非对象安全", name, Some("泛型方法或 Self 返回类型使 dyn 不可用（§4.14）".into()), None);
@@ -1088,6 +1114,19 @@ impl<'a> Checker<'a> {
         !sig.params.is_empty() && sig.params[0].name == "self"
     }
 
+    fn type_compatible(&self, want: &Ty, got: &Ty) -> bool {
+        if type_compatible(want, got) {
+            return true;
+        }
+        match (want, got) {
+            (Ty::Dyn(trait_name), Ty::Named(type_name) | Ty::Adt(type_name)) => {
+                let trait_safe = self.prog.traits.iter().find(|tr| tr.name == *trait_name).map(|tr| tr.object_safe).unwrap_or(false);
+                trait_safe && self.prog.impls.iter().any(|im| im.trait_.as_deref() == Some(trait_name) && type_base_name(&im.self_ty) == *type_name)
+            }
+            _ => false,
+        }
+    }
+
     /// §2.8 with §4.13: an adaptable integer literal takes the context type, but only as far as that
     /// type can represent it — the same "no wrap, no saturate" rule §2.8 states for suffixed
     /// literals. Only a value whose own inferred type is still `Ty::IntLit` is checked here: once
@@ -1148,7 +1187,7 @@ impl<'a> Checker<'a> {
             let want = self.ret_ty.clone();
             self.check_int_in_ctx(e, ty, &want, name);
         }
-        if !type_compatible(&self.ret_ty, ty) {
+        if !self.type_compatible(&self.ret_ty, ty) {
             self.emit("E-0110", span, format!("返回值类型不匹配：期望 {}，实际 {}", self.ret_ty.text(), ty.text()), name, Some("§4.2：赋值、参数、返回值、泛型实参必须 100% 类型兼容".into()), Some("显式 `as` 转换，或修正签名".into()));
         }
     }
@@ -1175,7 +1214,7 @@ impl<'a> Checker<'a> {
                     Some(e) => {
                         let t = self.check_expr(e);
                         if let Some(d) = &declared {
-                            if !type_compatible(d, &t) && !matches!(t, Ty::Invalid) {
+                            if !self.type_compatible(d, &t) && !matches!(t, Ty::Invalid) {
                                 self.emit("E-0110", e.span, format!("绑定类型不匹配：声明 {}，实际 {}", d.text(), t.text()), name, Some("§4.2 无隐式转换（UB-001）".into()), Some("显式 `as`，或修正声明".into()));
                             }
                             self.check_int_in_ctx(e, &t, d, name.as_str());
@@ -1196,6 +1235,7 @@ impl<'a> Checker<'a> {
                 // With no annotation, an integer literal defaults to `i32`, and §2.8's range rule is
                 // then checked against that default.
                 let actual = match (&actual, &declared) {
+                    (_, Some(d)) if matches!(d, Ty::Dyn(_)) && self.type_compatible(d, &actual) => d.clone(),
                     (Ty::IntLit, Some(d)) => d.clone(),
                     (Ty::IntLit, None) => {
                         if let Some(e) = init {
@@ -1211,7 +1251,7 @@ impl<'a> Checker<'a> {
             StmtKind::Assign { target, op, value } => {
                 let vt = self.check_expr(value);
                 let tt = self.check_place(target);
-                if !type_compatible(&tt, &vt) && !matches!(vt, Ty::Invalid) && !matches!(tt, Ty::Invalid) {
+                if !self.type_compatible(&tt, &vt) && !matches!(vt, Ty::Invalid) && !matches!(tt, Ty::Invalid) {
                     self.emit("E-0110", value.span, format!("赋值类型不匹配：左值 {}，右值 {}", tt.text(), vt.text()), "赋值", Some("§4.2 无隐式转换".into()), None);
                 }
                 self.check_int_in_ctx(value, &vt, &tt, "赋值");
@@ -1712,7 +1752,7 @@ impl<'a> Checker<'a> {
             ExprKind::Assign { target, op, value } => {
                 let vt = self.check_expr(value);
                 let tt = self.check_place(target);
-                if !type_compatible(&tt, &vt) && !matches!(vt, Ty::Invalid) && !matches!(tt, Ty::Invalid) {
+                if !self.type_compatible(&tt, &vt) && !matches!(vt, Ty::Invalid) && !matches!(tt, Ty::Invalid) {
                     self.emit("E-0110", value.span, format!("赋值类型不匹配：左值 {}，右值 {}", tt.text(), vt.text()), "赋值", Some("§4.2：无隐式数字转换（UB-001）".into()), Some("显式 `as`".into()));
                 }
                 self.check_int_in_ctx(value, &vt, &tt, "赋值");
@@ -1865,7 +1905,7 @@ impl<'a> Checker<'a> {
                     let t = self.check_expr(x);
                     match &inner {
                         Some(i) => {
-                            if !type_compatible(i, &t) && !matches!(t, Ty::Invalid) {
+                            if !self.type_compatible(i, &t) && !matches!(t, Ty::Invalid) {
                                 self.emit("E-0110", x.span, "数组元素类型不一致", format!("期望 {}，实际 {}", i.text(), t.text()), None, None);
                             }
                             self.check_int_in_ctx(x, &t, i, "数组元素");
@@ -1897,7 +1937,7 @@ impl<'a> Checker<'a> {
                         match self.prog.structs[si].fields.iter().find(|(n, _, _)| n == fname) {
                             Some((_, ty, _)) => {
                                 let ty = ty.clone();
-                                if !type_compatible(&ty, &vt) && !matches!(vt, Ty::Invalid) {
+                                if !self.type_compatible(&ty, &vt) && !matches!(vt, Ty::Invalid) {
                                     self.emit("E-0110", v.span, format!("字段 `{fname}` 类型不匹配：期望 {}，实际 {}", ty.text(), vt.text()), fname, Some("§4.2".into()), None);
                                 }
                                 self.check_int_in_ctx(v, &vt, &ty, fname.as_str());
@@ -2002,7 +2042,7 @@ impl<'a> Checker<'a> {
                 let want = self.ret_ty.clone();
                 match (&want, &t) {
                     (Ty::Result { ok: _, err }, Ty::Result { ok, err: e2 }) => {
-                        if !type_compatible(err, e2) && !matches!(&**e2, Ty::Invalid) {
+                        if !self.type_compatible(err, e2) && !matches!(&**e2, Ty::Invalid) {
                             // §4.11: conversion goes through `From<E, E2>`; no implicit stringifying.
                             self.emit("E-0170", e.span, format!("`?` 缺少 From<{}, {}> 实现", e2.text(), err.text()), "错误类型无法转换", Some("诊断必须列出缺失的 From<A,B>（§4.11）".into()), Some("写 impl From<A> for B，或显式 map_err".into()));
                         }
@@ -2307,7 +2347,7 @@ impl<'a> Checker<'a> {
             match slot {
                 Some(i) => {
                     if let Some(pt) = param_tys.get(i).cloned().flatten() {
-                        if !type_compatible(&pt, &at) && !matches!(at, Ty::Invalid) {
+                        if !self.type_compatible(&pt, &at) && !matches!(at, Ty::Invalid) {
                             self.emit(
                                 "E-0110",
                                 a.expr.span,
@@ -2560,7 +2600,7 @@ impl<'a> Checker<'a> {
             match slot {
                 Some(idx) => {
                     if let Some((_, pt)) = f.params.get(idx) {
-                        if !type_compatible(pt, &at) && !matches!(at, Ty::Invalid) {
+                        if !self.type_compatible(pt, &at) && !matches!(at, Ty::Invalid) {
                             self.emit("E-0110", a.expr.span, format!("实参类型不匹配：期望 {}，实际 {}", pt.text(), at.text()), format!("第 {} 个实参", idx + 1), Some("§4.2：函数参数 100% 类型兼容".into()), Some("显式 `as`（§4.4）".into()));
                         }
                         self.check_int_in_ctx(&a.expr, &at, pt, "实参");
@@ -2601,13 +2641,13 @@ impl<'a> Checker<'a> {
                 Ty::Bool
             }
             Lt | LtEq | Gt | GtEq => {
-                if !type_compatible(l, r) && !matches!(l, Ty::Invalid) {
+                if !self.type_compatible(l, r) && !matches!(l, Ty::Invalid) {
                     self.emit("E-0110", span, format!("比较两侧类型不一致：{} 与 {}", l.text(), r.text()), "比较", Some("§4.2".into()), None);
                 }
                 Ty::Bool
             }
             Plus | Minus | Star | Slash | Percent | Amp | Hat | Pipe | Shl | Shr => {
-                if l.is_numeric() && r.is_numeric() && !type_compatible(l, r) {
+                if l.is_numeric() && r.is_numeric() && !self.type_compatible(l, r) {
                     // UB-001 / UB-002: mixing integer widths or float/integer is an error.
                     let code = if (l.is_float() && !r.is_float()) || (r.is_float() && !l.is_float()) { "E-0111" } else { "E-0110" };
                     self.emit(code, span, format!("隐式数字转换：{} 与 {} 不可运算", l.text(), r.text()), "运算", Some("§4.2 UB-001/UB-002 禁令；必须显式 `x as T`".into()), Some(format!("改写为 (a as {}) {t} (b as {})", l.text(), r.text(), t = op_text(op))));
@@ -2834,7 +2874,6 @@ pub fn type_compatible(want: &Ty, got: &Ty) -> bool {
         (w, Ty::Ref { inner: g, .. }) => type_compatible(w, g),
         (Ty::Slice { inner: w }, Ty::Vec { inner: g }) | (Ty::Vec { inner: w }, Ty::Slice { inner: g }) => type_compatible(w, g),
         (Ty::Array { inner: w, n: wn }, Ty::Vec { inner: g }) => wn == &0 && type_compatible(w, g),
-        (Ty::Dyn(d), Ty::Adt(a)) | (Ty::Dyn(d), Ty::Named(a)) => d == a,
         (Ty::Named(a), Ty::Adt(b)) | (Ty::Adt(a), Ty::Named(b)) => a == b,
         _ => false,
     }
@@ -3341,6 +3380,43 @@ mod tests {
         assert!(type_compatible(&Ty::Str, &Ty::String), "§2.10");
         assert!(type_compatible(&Ty::Option { inner: Box::new(Ty::Prim(Prim::U32)) }, &Ty::Option { inner: Box::new(Ty::IntLit) }), "§4.1 parameter by parameter");
         assert!(!type_compatible(&Ty::Option { inner: Box::new(Ty::Prim(Prim::U32)) }, &Ty::Option { inner: Box::new(Ty::Prim(Prim::U64)) }), "§4.1 must not widen the parameter");
+    }
+
+    #[test]
+    fn dyn_upcast_accepts_a_concrete_impl_and_keeps_the_declared_type() {
+        let src = "trait Shape { fn area(&self) -> f32; }\nstruct Sq { side: f32 }\nimpl Shape for Sq { fn area(&self) -> f32 { 1.0f32 } }\nfn f() { let s: dyn Shape = Sq { side: 1.0f32 }; let t: dyn Shape = s; }";
+        clean(src);
+        let d = diags(&format!("{src}\nfn g() {{ let s: dyn Shape = Sq {{ side: 1.0f32 }}; let n: u32 = s; }}"));
+        let title = d.iter().find(|(c, _)| c == "E-0110").map(|(_, t)| t.as_str()).unwrap_or_default();
+        assert!(title.contains("实际 dyn Shape"), "{d:?}");
+    }
+
+    #[test]
+    fn dyn_upcast_requires_a_matching_impl_not_a_shared_name() {
+        let no_impl = "trait Shape { fn area(&self) -> f32; }\nstruct Sq { side: f32 }\nfn f() { let s: dyn Shape = Sq { side: 1.0f32 }; }";
+        assert_eq!(errors(no_impl), vec!["E-0110"]);
+        let same_name = "struct Shape { side: f32 }\nfn f() { let s: dyn Shape = Shape { side: 1.0f32 }; }";
+        assert_eq!(errors(same_name), vec!["E-0131"]);
+    }
+
+    #[test]
+    fn dyn_upcast_reaches_assignment_arguments_returns_and_fields() {
+        let src = "trait Shape { fn area(&self) -> f32; }\nstruct Sq { side: f32 }\nimpl Shape for Sq { fn area(&self) -> f32 { 1.0f32 } }\nstruct Holder { shape: dyn Shape }\nfn take(x: dyn Shape) { }\nfn make() -> dyn Shape { Sq { side: 1.0f32 } }\nfn f() { var s: dyn Shape = Sq { side: 1.0f32 }; s = Sq { side: 2.0f32 }; take(Sq { side: 3.0f32 }); let h = Holder { shape: Sq { side: 4.0f32 } }; let _ = make; }";
+        let d = diags(&src);
+        assert!(d.iter().all(|(c, _)| !c.starts_with('E')), "{d:?}");
+    }
+
+    #[test]
+    fn dyn_upcast_still_rejects_an_object_unsafe_trait() {
+        let src = "trait Generic { fn make<T>(&self) -> u32; }\nstruct S { }\nimpl Generic for S { fn make<T>(&self) -> u32 { 0 } }\nfn f() { let s: dyn Generic = S { }; }";
+        assert!(got(src, "E-0167"), "{:?}", diags(src));
+    }
+
+    #[test]
+    fn a_failed_dyn_binding_prints_the_dyn_qualifier() {
+        let d = diags("trait Shape { fn area(&self) -> f32; }\nstruct Sq { side: f32 }\nfn f() { let s: dyn Shape = Sq { side: 1.0f32 }; }");
+        let title = d.iter().find(|(c, _)| c == "E-0110").map(|(_, t)| t.as_str()).unwrap_or_default();
+        assert!(title.contains("声明 dyn Shape，实际 Sq"), "{title}");
     }
 
     // ------------------------------------------------------------- §8.2 goto / start
