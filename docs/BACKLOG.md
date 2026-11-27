@@ -1586,7 +1586,7 @@
       随后 `infy build` 仍按 D-50(c) 以条款号拒绝发射（= `codegen::tests::a_dyn_type_is_refused_at_build_by_name` 的形状）。
       **cron-47 首轮验收**：真实 impl 上转 check exit 0；泛型方法 trait 仍 `E-0167`；build exit 6，按 D-50(c) 以 `§4.1 / §7.7.7` 拒绝 vtable 发射且无 E 码。偏差 **D-62**；实现提交 `e29f565594c5de31faafd9b40c89e22c20ee3bb6`。
       **cron-47 复核纠正**：parser 保留接收者引用形状与 `SelfTy`；按值 `self`、具名 `Self` 参数、`Self` 返回、无接收者方法均拒绝，`where Self: Sized` 正确豁免。库测试 **628 → 631/0**（`sema` 45→47、`parser` 15→16），release **9/9 PASS**；纠正提交 `bff38144adbfe28726c9b7dbf91ba20d49de36d4`。
-- [ ] F42 **`impl` 方法体里 `self.field` 恒 `E-0110` ⇒ 方法在源码里不可写**（F4 轮实测）：
+- [x] F42 **`impl` 方法体里 `self.field` 恒 `E-0110` ⇒ 方法在源码里不可写**（F4 轮实测）：
       `struct Pt { pub x: u32 }` + `impl Pt { fn get(&self) -> u32 { self.x } }` ⇒ `error[E-0110]: 无法解析字段 'x'`，
       `&self` / `&mut self` / `self` 三种接收者**全中**（`mut self` 另吃 `E-0020 保留字作参数名`）；诊断的 note 还错指到 §4.6"env 字段集合封闭"。
       根因（读码定位，非猜测）：`check_body` 用 `self.ty_from_ast(&p.ty, …)` 直接声明形参（`sema.rs:960-962`），
@@ -1595,6 +1595,7 @@
       的回退（`sema.rs:1418`）在体检查时已经是 `None` ⇒ `Ty::Invalid`。
       ⇒ 这条挡住的是**一切带字段的 impl**（§14 导览没有 impl 方法体，所以从没走到）。验收：上面那段最小复例 `infy check` exit **0**，
       并补一条 `trait` 版（`impl Shape for Sq { fn area(&self) -> f32 { self.side * self.side } }`，即 §14/§7.7.1 样例里那种写法）成对锁点。
+      **cron-48 验收**：检查 impl 体前安装具体 `self_ty` 并在退出时恢复，形参和返回类型统一递归替换 `Self`；解析器补 `mut self`，自由 `self` 明确报 `E-0101`。真实 `infy check`：inherent 四种接收者与 trait impl 均 **exit 0**；未知字段 **E-0110 / exit 2**，自由 `self` **E-0101 / exit 2**。库测试 **631 → 635 passed / 0 failed**（`sema` 47→51），`cargo check --offline --lib -j 1` **0 error / 0 warning**，文档数字门禁 **exit 0**。实现提交 `20da604567880f19dc726f18a28472ede5206d48`；规范语义明确，无新增偏差。
 - [ ] F43 **除 `infy conformance` 外，每个命令都静默忽略未知开关**（F5 轮实测；F5 只修了 positional，没有动这一条）：
       `infy check --bogus-flag examples/tour` → `check ok — 2 file(s) …` + exit **0**（同一条命令不带这个开关时输出逐字相同）。
       对照面 = `conformance_cmd`（`cli.rs` 里唯一显式拒绝未知 `-` 开头 token 的命令，实测会报"未知开关"并 exit 1）。
@@ -2421,6 +2422,11 @@
   在本轮调研中**没能定位到一手页面**（swift-guppy 两处 404、仓库搜索零命中）⇒ 不作为任何一条 G 的立论依据。
 
 ## 2. 当前指针
+
+> **cron-48 轮收尾（2026-11-28）：F42 勾 `[x]`，下一任务 = F43；F72 仍未修**。
+> F42 已让 inherent/trait impl 的检查体使用与签名注册相同的具体 `Self`，四种接收者均可解析字段；未知字段与自由 `self` 仍显式拒绝。
+> 基线 **631 → 635 passed / 0 failed**（`sema` 47→51）、check **0 warning**、真实 CLI 正例 exit 0 / 负例 exit 2、文档数字门禁 exit 0。
+> 下一任务按顺序取 F43（每个命令静默忽略未知开关），不得把 F42 读成方法调用/发射已全部实现。
 
 > **cron-47 轮收尾（2026-11-28）：F41 勾 `[x]`，下一任务 = F42；F72 仍未修**。
 > F41 已把对象安全 trait 的真实 impl 上转接进阶段 [4]（D-62），声明类型保留为 `dyn`；阶段 [8] 仍按 D-50(c) 拒绝发射。
