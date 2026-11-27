@@ -1596,13 +1596,14 @@
       ⇒ 这条挡住的是**一切带字段的 impl**（§14 导览没有 impl 方法体，所以从没走到）。验收：上面那段最小复例 `infy check` exit **0**，
       并补一条 `trait` 版（`impl Shape for Sq { fn area(&self) -> f32 { self.side * self.side } }`，即 §14/§7.7.1 样例里那种写法）成对锁点。
       **cron-48 验收**：检查 impl 体前安装具体 `self_ty` 并在退出时恢复，形参和返回类型统一递归替换 `Self`；解析器补 `mut self`，自由 `self` 明确报 `E-0101`。真实 `infy check`：inherent 四种接收者与 trait impl 均 **exit 0**；未知字段 **E-0110 / exit 2**，自由 `self` **E-0101 / exit 2**。库测试 **631 → 635 passed / 0 failed**（`sema` 47→51），`cargo check --offline --lib -j 1` **0 error / 0 warning**，文档数字门禁 **exit 0**。实现提交 `20da604567880f19dc726f18a28472ede5206d48`；规范语义明确，无新增偏差。
-- [ ] F43 **除 `infy conformance` 外，每个命令都静默忽略未知开关**（F5 轮实测；F5 只修了 positional，没有动这一条）：
+- [x] F43 **除 `infy conformance` 外，每个命令都静默忽略未知开关**（F5 轮定位，F43/cron-49 修复）：
       `infy check --bogus-flag examples/tour` → `check ok — 2 file(s) …` + exit **0**（同一条命令不带这个开关时输出逐字相同）。
       对照面 = `conformance_cmd`（`cli.rs` 里唯一显式拒绝未知 `-` 开头 token 的命令，实测会报"未知开关"并 exit 1）。
       危害不是"多了个没用开关"：`--arg`/`--feature` 这类**规范列了但本实现没有消费者**的开关（F19）从 `check`/`build` 进来时
       与打错的开关不可区分 ⇒ 使用者以为构建参数生效了。验收：`infy check --bogus-flag examples/tour` 与
       `infy build --strict-no-such examples/tour` 各 exit **1** 且错误串指名那个开关；已认得的开关逐条不受影响
       （`--strict`/`--deadlock`/`--lenient`/`--target`/`--diag-json`/`--verify-reproducible`/`--reproducible`/`-O0..-O3`/`-Oz`/`--profile`）。
+      **cron-49 验收**：共享入口按命令白名单拒绝未知/跨命令开关、缺值与 `--target=x`，全部 exit 1 且点名 token；`conformance` 保留 D-48(f) 独立拒绝。release **23/23 PASS**，已知选项 15 条不受影响；两处变异均证红并复原。库测试 **635 → 638 passed / 0 failed**（`cli` 57→60），check **0 warning**。偏差 **D-63**；实现提交 `7f49ae3f8095717f6955e45e8c7e3ed8e6b84c45`。**边界**：优化档 token 只证明解析接受，不证明其语义已实现；`--arg`/`--feature` 仍按 F19 显式拒绝。
 - [ ] F44 **`infy fmt` 不带 `-w` 就原地改写文件**（F5 轮实测；`-w` 在 §13.4 是"写回"那一档）：
       复跑 = 复制一个 `.infy` 到 `target/scratch/` → `infy fmt <file>`（不给 `-w`、不给 `--check`）→ `cmp` 与副本。
       实测 `1 file(s) formatted` + exit 0，而**字节变了**：`fn main() { }` → `fn main() {}`，且 `#![infy_version]` 与 `package`
@@ -2423,10 +2424,10 @@
 
 ## 2. 当前指针
 
-> **cron-48 轮收尾（2026-11-28）：F42 勾 `[x]`，下一任务 = F43；F72 仍未修**。
-> F42 已让 inherent/trait impl 的检查体使用与签名注册相同的具体 `Self`，四种接收者均可解析字段；未知字段与自由 `self` 仍显式拒绝。
-> 基线 **631 → 635 passed / 0 failed**（`sema` 47→51）、check **0 warning**、真实 CLI 正例 exit 0 / 负例 exit 2、文档数字门禁 exit 0。
-> 下一任务按顺序取 F43（每个命令静默忽略未知开关），不得把 F42 读成方法调用/发射已全部实现。
+> **cron-49 轮收尾（2026-11-28）：F43 勾 `[x]`，下一任务 = F44；F72 仍未修**。
+> F43 已在共享入口按命令白名单拒绝未知/跨命令开关、缺值与不支持的等号形；`conformance` 保留独立解析器。
+> 基线 **635 → 638 passed / 0 failed**（`cli` 57→60）、check **0 warning**、release **23/23**、两处变异证红并复原，tour/C/conformance 回归通过。
+> 本轮不跳号；按顺序取 F44（`fmt` 不带 `-w` 也写盘），不得把解析接受读成优化档或运行参数已实现。
 
 > **cron-47 轮收尾（2026-11-28）：F41 勾 `[x]`，下一任务 = F42；F72 仍未修**。
 > F41 已把对象安全 trait 的真实 impl 上转接进阶段 [4]（D-62），声明类型保留为 `dyn`；阶段 [8] 仍按 D-50(c) 拒绝发射。

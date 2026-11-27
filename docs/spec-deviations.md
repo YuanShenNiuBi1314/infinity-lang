@@ -1376,9 +1376,31 @@ F5 的验收要求"三条命令（`check`/`fmt`/`expand`）各带目录参数行
 `a_directory_argument_reaches_check_fmt_and_expand_the_same_way`（(a)(b) 的验收本体，八条命令行全 exit 0）、
 `fmt_refuses_an_empty_directory_and_a_missing_module`（(c) 的两半）、
 `expand_refuses_the_derive_filter_it_does_not_implement`（(d)）。
-**没被这条偏差覆盖、仍开着的三件**：F43（未知开关被静默忽略）、F44（不带 `-w` 也原地改写文件）、
+**没被这条偏差覆盖、仍开着的两件**：F44（不带 `-w` 也原地改写文件）、
 F45（§9.5 第 11/14 条的两个入口 `fmt::check_file` / `InfyfmtConfig::parse` 在 `src/` 里零调用点）。
-D-51(b)(c) 只规定"目录→哪些文件"和"空集怎么报"，**没有**规定"`-w` 才写盘"和"非 `.infy` 跳过"，那两条要等 F44/F45 裁决。
+F43 已由 **D-63** 裁定并修复。D-51(b)(c) 只规定"目录→哪些文件"和"空集怎么报"，**没有**规定"`-w` 才写盘"和"非 `.infy` 跳过"，那两条要等 F44/F45 裁决。
+
+## D-63 §13.4 没写未知/跨命令开关的拒绝规则：F43 定为执行前集中校验，`conformance` 保持独立解析
+
+§13.4 列出了每个命令的选项，却没有说未列出的 `-` 开头 token 该怎么办。F5 只让取值选项不吃掉
+positional，未知 token 仍被 `split_positional` 丢弃，于是打错的开关与真实构建参数不可区分。
+本轮定成以下确定规则：
+
+1. **执行前集中拒绝**。除 `conformance` 外，`run()` 在命令 match 之前扫描完整 argv。未声明 token、
+   已声明但不属于当前命令的 token、取值选项缺值，以及本 CLI 不支持的 `--target=x`，全部
+   exit **1**，错误串点名原 token；不读取 module、不创建构建输出。
+2. **已知集合按命令收口**。`VALUE_OPTS`/`FLAG_OPTS` 是词法事实，`allowed_options(cmd)` 是命令契约。
+   `check --target` 等既有接线保持可用；`check --arg`、`build --check` 等跨命令误用不再放行。
+3. **`conformance` 不由全局表解释**。它继续使用 `conformance_cmd` 自己的封闭解析器，未知开关按
+   D-48(f) 拒绝；`--category` 缺值也仍 exit 1。
+4. **解析接受不等于语义实现**。`--profile`/`-O0..-Oz` 目前没有优化档消费者，F43 只保证这些已有 token
+   不被误拒，不声称它们改变产物；`--arg`/`--feature` 仍由 F19/D-35(c) 在 `run` 路径显式拒绝。
+
+锁点 = `cli::tests` 的 `every_non_conformance_command_rejects_an_unknown_option_before_doing_work`、
+`declared_options_are_not_misclassified_as_unknown_and_values_are_required`、
+`conformance_keeps_its_own_option_parser`；release `scripts/f43-e2e.py --apply` **23/23 PASS**。
+`scripts/f43-mutation-probe.py --apply` 关闭校验或删掉已知 `--strict` 都各得 exit 101 /
+`test result: FAILED`，复原后 control exit 0 且 SHA-256 一致。
 
 ## D-52 §4.1 的显式判别式在 AST 里存什么、超宽之后由哪一层报 `E-0042`、格式化器打印什么，规范都没写：F10/F51 轮的四处定死
 
