@@ -651,6 +651,17 @@ fn resolve_entry(l: &mut Loaded, prog: &sema::Program) {
 // ---------------------------------------------------------------- commands
 
 fn init(positional: &[String]) -> i32 {
+    let cwd = match std::env::current_dir() {
+        Ok(cwd) => cwd,
+        Err(e) => {
+            eprintln!("error: 无法读取当前目录：{e}");
+            return exit::PERMISSION;
+        }
+    };
+    init_at(positional, &cwd)
+}
+
+fn init_at(positional: &[String], cwd: &Path) -> i32 {
     let path = match positional.first() {
         Some(p) => p.clone(),
         None => {
@@ -662,8 +673,15 @@ fn init(positional: &[String]) -> i32 {
         eprintln!("error[E-0507]: module path 与 std 冲突：`{path}`\n  = help: 改用自有域名前缀（§5.3）");
         return exit::DIAGNOSED;
     }
-    let last = path.rsplit('/').next().unwrap_or("app").to_string();
-    let dir = PathBuf::from(&last);
+    let requested = PathBuf::from(&path);
+    let last = match requested.file_name().and_then(|s| s.to_str()) {
+        Some(last) if !last.is_empty() => last.to_string(),
+        _ => {
+            eprintln!("error: module path 必须以目录名结尾：`{path}`");
+            return exit::GENERIC;
+        }
+    };
+    let dir = if requested.is_absolute() { requested } else { cwd.join(requested) };
     if dir.join(pkg::MANIFEST_NAME).exists() {
         eprintln!("error: {} 已存在", dir.join(pkg::MANIFEST_NAME).display());
         return exit::PERMISSION;
@@ -672,8 +690,10 @@ fn init(positional: &[String]) -> i32 {
         eprintln!("error: 无法创建目录：{e}");
         return exit::PERMISSION;
     }
+    let mut encoded_path = String::new();
+    crate::toml::emit_basic_string(&path, &mut encoded_path);
     let manifest = format!(
-        "[module]\npath    = \"{path}\"\nversion = \"0.0.0-dev\"\ninfy    = \"{}\"\n\n[dependencies]\n\"std\" = \"{}\"\n\n[profile]\noverflow         = \"panic\"\ndiagnostic_level = \"strict\"\nopt_level        = 2\nstack_bytes      = 8388608\nreproducible     = true\n\n[[bin]]\nname = \"{last}\"\npath = \"cmd/{last}\"\n",
+        "[module]\npath    = {encoded_path}\nversion = \"0.0.0-dev\"\ninfy    = \"{}\"\n\n[dependencies]\n\"std\" = \"{}\"\n\n[profile]\noverflow         = \"panic\"\ndiagnostic_level = \"strict\"\nopt_level        = 2\nstack_bytes      = 8388608\nreproducible     = true\n\n[[bin]]\nname = \"{last}\"\npath = \"cmd/{last}\"\n",
         crate::VERSION.lang, crate::VERSION.std_version
     );
     // §5.1 R3: directory names that can appear in an import path
@@ -3013,6 +3033,65 @@ mod tests {
         let mut v = vec!["infy".to_string()];
         v.extend(args.iter().map(|s| s.to_string()));
         v
+    }
+
+    fn init_test_dir(label: &str) -> PathBuf {
+        static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("scratch")
+            .join("f50-unit")
+            .join(format!("{label}-{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).expect("init test directory");
+        dir
+    }
+
+    fn manifest_module_path(dir: &Path) -> String {
+        let text = std::fs::read_to_string(dir.join(pkg::MANIFEST_NAME)).expect("generated manifest");
+        let mut handler = Handler::default();
+        pkg::parse_manifest(&text, &dir.join(pkg::MANIFEST_NAME).display().to_string(), &mut handler)
+            .expect("generated manifest parses")
+            .module_path
+    }
+
+    #[test]
+    fn init_creates_the_requested_nested_path_and_preserves_its_module_path() {
+        let cwd = init_test_dir("nested");
+        assert_eq!(init_at(&["parent/child".to_string()], &cwd), exit::OK);
+        let mut entries: Vec<_> = std::fs::read_dir(&cwd).unwrap().map(|e| e.unwrap().file_name()).collect();
+        entries.sort();
+        assert_eq!(entries, vec![std::ffi::OsString::from("parent")], "init must not create the basename in cwd");
+        let dir = cwd.join("parent").join("child");
+        assert!(dir.join("cmd").join("child").join("main.infy").is_file());
+        assert_eq!(manifest_module_path(&dir), "parent/child");
+        let verdict = check_verdict(&dir, &Scope::default()).expect("generated module loads");
+        assert_eq!(verdict.exit, exit::OK, "{:?}", verdict.codes);
+
+        let manifest = dir.join(pkg::MANIFEST_NAME);
+        let source = dir.join("cmd").join("child").join("main.infy");
+        let before = (std::fs::read(&manifest).unwrap(), std::fs::read(&source).unwrap());
+        assert_eq!(init_at(&["parent/child".to_string()], &cwd), exit::PERMISSION);
+        assert_eq!(before, (std::fs::read(manifest).unwrap(), std::fs::read(source).unwrap()));
+    }
+
+    #[test]
+    fn init_round_trips_an_absolute_windows_path_through_toml() {
+        let cwd = init_test_dir("absolute");
+        let dir = cwd.join("absolute");
+        let path = dir.display().to_string();
+        assert_eq!(init_at(&[path.clone()], &cwd), exit::OK);
+        assert!(dir.join(pkg::MANIFEST_NAME).is_file());
+        assert_eq!(manifest_module_path(&dir), path);
+    }
+
+    #[test]
+    fn init_refuses_terminal_paths_and_std_without_creating_entries() {
+        let cwd = init_test_dir("refused");
+        for path in ["", ".", ".."] {
+            assert_eq!(init_at(&[path.to_string()], &cwd), exit::GENERIC, "{path:?}");
+        }
+        assert_eq!(init_at(&["std/example".to_string()], &cwd), exit::DIAGNOSED);
+        assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 0);
     }
 
     /// The C4 acceptance strings, read off the real processes in docs/RUNLOG.md cron-10 rather

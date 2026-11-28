@@ -1560,7 +1560,7 @@ fn format_key(k: &str) -> String {
     }
 }
 
-fn emit_basic_string(s: &str, out: &mut String) {
+pub(crate) fn emit_basic_string(s: &str, out: &mut String) {
     out.push('"');
     for c in s.chars() {
         match c {
