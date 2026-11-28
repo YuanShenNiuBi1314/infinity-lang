@@ -69,13 +69,13 @@ conformance/cases/<分类目录>/CATEGORY.toml             # 该分类的 §12 �
 
 ```sh
 cargo test --offline --lib conformance          # 加载全量用例 + 逐条执行 + 缺口自检
-infy conformance --report                       # 逐分类通过率（E2 轮已接线；今天 83 条 ⇒ exit 1，见 D-48(a)）
+infy conformance --report                       # 逐分类通过率（E2 轮已接线；今天 85 条 ⇒ exit 1，见 D-48(a)）
 infy conformance --category 7.8-ifbc             # 只跑一个分类：其余 19 个分类打 `-`/「未运行」，退出码恒不为 0
 ```
 
 ## 现在有多少条（E1 首批，2026-10-16 实测）
 
-**83 条用例，17 个分类有内容**：77 条 Pass、6 条 Blocked（挂着 `defect` 标记的已知未修项）、**0 条 Fail**。
+**85 条用例，17 个分类有内容**：79 条 Pass、6 条 Blocked（挂着 `defect` 标记的已知未修项）、**0 条 Fail**。
 逐分类数量与 §12 要求的差额由运行器算（`conformance::tally`），**E2 轮已把它打到命令行**（实测输出 = `docs/coverage.md` P29），
 **E3 轮起完整的逐分类通过率表在 `docs/coverage.md` §6**（Pass/Fail/Blocked/通过率/缺口/非满分的原因，逐格有测试回核）；
 下面这张表刻意**只留数量差额**——通过率在两个地方各算一份，报告和文档就会在同一个缺口上给出两个答案（D-47(h)）。
@@ -87,7 +87,7 @@ infy conformance --category 7.8-ifbc             # 只跑一个分类：其余 1
 | `3-grammar` | 5 | 288 | `7.8-ifbc` | 2 | 64 |
 | `3.11-expr-pat-stmt` | 3 | 128 | `8-chains` | 6 | 128 |
 | `4-types-ops` | 6 | 120 | `8.4-node-focus` | 2 | 96 |
-| `4.7-ownership` | 7 | 200 | `9.5-fmt` | 2 | 120 |
+| `4.7-ownership` | 9 | 200 | `9.5-fmt` | 2 | 120 |
 | `4.9-ub` | 3 | 120 | `1.3-domain-neutral` | **0** | 52 |
 | `4.10-eval-order` | 3 | 144 | `10.9-std` | **0** | 84 |
 | `5-modules` | 4 | 144 | `11.1-host-protocol` | **0** | 60 |
@@ -98,6 +98,8 @@ infy conformance --category 7.8-ifbc             # 只跑一个分类：其余 1
 任何 `#[derive(Debug)]` 都过不了 `infy check`）、`F36`（同一根因被两个阶段各报一次：`E-0020`、`E-0410`）、
 `F37`（未知 `@` 前缀报 `E-0702` 之后级联 8 条 `E-0053`）。
 这六条的期望写的都是**规范的期望**，不是当前实现的输出。
+
+F47 新增 `4.7-ownership-0008`（unsafe 外读写 ⇒ 两条 `E-1031`）与 `0009`（unsafe 内读写 ⇒ 通过）；`0006` 只用 unsafe 包装消除新增门禁，原两条 `E-0121` 期望不变。
 
 三个空分类的原因（保持目录与 `CATEGORY.toml`，不靠删目录让表好看）：
 

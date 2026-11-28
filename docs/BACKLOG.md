@@ -1631,21 +1631,22 @@
       （与"必须带 BOM"同族）；成对锁点 = `conformance::tests` 里那条"每个 `.ps1` 的 log 必须在 `logs/`"的测试
       扩成**同时**要求 `Add-Content` 带 `-Encoding utf8`（负对照：去掉一个就红）。
       **cron-52 验收**：三份 `Log` 均显式 `-Encoding utf8`；既有仓库卫生测试逐行检查真实 `Add-Content` 调用并跳过注释。`f46-log-encoding-e2e.py --apply` **3/3 PASS**，按追加前偏移只严格解码新后缀并确认旧前缀不变；`f46-mutation-probe.py --apply` 在 `target/scratch` 隔离副本逐项移除参数，三处均 **exit 101 / 1 failed**，按字节恢复后两次 control **1 passed / 0 failed**。库测试 **644 → 644 passed / 0 failed**（扩展现有测试，不增测试数），check **0 warning**。实现提交 **`9b6036d`**；F72 仍未修。
-- [ ] F47 **§4.7.5 的六项 `unsafe` 门禁全无发射点，`E-1031` 却被 `src/borrow.rs` 的模块文档列为已实现**（F7 轮实测）：
+- [x] F47 **§4.7.5 六项 `unsafe` 门禁逐条定状态，并实现 `E-1031`**（F7 登记，cron-53 交付）：
       §4.7.5 给了一张**封闭列表**（裸指针解引用 `E-1030` / 调 A 轨 `E-0721` / 读写 `static mut` `E-1031` /
       `unsafe trait`·`unsafe fn` `E-1032` / `union` 非活跃变体 `E-1033` / `transmute` `E-1034`）。
-      实测：`infy check` 对一个 `static mut COUNTER: u32` 在链体里自增的 module 打 **0 error / 0 warning / exit 0**
+      F7 时实测：`infy check` 对一个 `static mut COUNTER: u32` 在链体里自增的 module 打 **0 error / 0 warning / exit 0**
       （夹具 = `target/scratch/f7/mod`，单链、无人 start ⇒ F7 的 `E-0121` 正确地沉默，`E-1031` 也正确地缺席 = 谁都没管）。
       取证：`grep -rn "E-1031" src/` 只有 `codes.rs` 的表项与 `borrow.rs` 的注释，`check_statics` 是空臂
       （`let _ = name;`）—— 而 `borrow.rs` 的模块文档第 17 行把 `E-1031` 与 `E-1001…E-0121` 并列写成"已实现的判据集"，
       这是**假声称**（F7 轮已把该行改成"Not implemented"并指名本条）。同族取证（`grep -rn '"E-xxxx"' src/*.rs`
       去掉 `codes.rs` 的表项后计数）：六项里 `E-1030` 3 处、`E-0721` 2 处**在发**，
-      **`E-1031`/`E-1032`/`E-1033`/`E-1034` 四项 0 处** ⇒ 缺的是四格，不是全表。
+      F7 时 **`E-1031`/`E-1032`/`E-1033`/`E-1034` 四项 0 处**；cron-53 已补 `E-1031`，当前缺的是后三项，不是全表。
       验收：(1) 六项逐条定"实现 / 显式未实现并登记"，不许留空臂注释；(2) 至少落 `E-1031` 一条（读写 `static mut`
       不在 `unsafe` 块内 ⇒ 报，`unsafe` 块内的写要能穿过 `StmtKind::Unsafe` 的 `in_unsafe` 状态）；
       (3) 成对断言 + 一条 §12 外部用例；(4) 与 §9.6 的 `[lints]`、`diagnostic_level` 关系一并核。
       注意别把它并进 `E-0121`：`E-0121` 管"多焦点写同一绑定"（竞争），`E-1031` 管"未经 `unsafe` 触碰全局可变"
       （责任声明），规范给的是两个格子。
+      **cron-53 验收**：`E-1030`/`E-0721`/`E-1031` 已实现；`E-1032`/`E-1033`/`E-1034` 显式未实现。`E-1031` 覆盖全局读、写、借用、显式 move、static 初值与复杂 place 索引读；局部遮蔽不误报，unsafe 内放行且退出恢复，并与 `E-0121` 独立。sema 的真实 `StmtKind::Unsafe` 已保存/恢复 `in_unsafe`。release **7/7 PASS**，`[lints] E-1031="allow"` 仍报 `E-0093 + E-1031`，lenient 仍报 `E-1031`；五处变异各 **exit 101 / 指定测试 FAILED**，复原后 control **exit 0**。库测试 **644 → 654 passed / 0 failed**（`borrow` 23→31、`sema` 51→53），收尾 check **exit 0（缓存无输出）**、全量测试编译仍输出 **3 条既有 warning**；§12 新增 0008/0009，0006 原期望不变，conformance **85 = 79 Pass / 0 Fail / 6 Blocked，exit 1**。实现提交 **`008e548`**；F72 仍未修。
 
 - [ ] F48 **`g_host_mu` 非递归 ⇒ §11.1 的 host↔INFY 互递归到不了第 2 层，`R-0902` 在真程序里不可达**（F8 轮定位）：
       `infy_host_call_event` 把 `g_host_mu` 持在**被调回调的整个期间**（`infy_rt.c:2810` 的
@@ -2117,8 +2118,8 @@
 - [ ] G9 **`unsafe` 区域要有可跑的审计，而不是只有码表**（Rust 的结构性缺口：`unsafe` 不可验证、`cargo miri test` 极少进 CI、
       `unsafe_op_in_unsafe_fn` 到 Ed.2024 仍只是 warn）。INFY 说"对标 Rust"，那么"边界内全管"必须有**执行面证据**，
       否则这句话与竞品一样是空头。
-      INFY 现状（实测）：`src/borrow.rs:22` 有 `in_unsafe` 状态，`src/codes.rs:1361` 的 `E-1031` **只在码表里**
-      （`grep -rn '"E-1031"' src/*.rs` 命中数 = 1）⇒ F47 登记的"零发射点"仍未收。
+      INFY 现状：F47 已实现 `E-1031` 并补正反外部用例与五处变异；`E-1032`/`E-1033`/`E-1034` 仍未实现。
+      本条要求的 `E-1031`…`E-1034` 全套语料、对应分类从 0 变非 0 与逐码变异仍**未完成**，不能勾掉。
       验收：`E-1031`…`E-1034` 每条各有一正一负两条语料 + 一份变异探针（把检查点删掉必须有测试变红，
       沿用 `scripts/f14-mutation-probe.ps1` 那一族的做法），且 `infy conformance --report` 里对应类目从 0 变非 0。
 
@@ -2427,10 +2428,10 @@
 
 ## 2. 当前指针
 
-> **cron-52 轮收尾（2026-11-28）：F46 勾 `[x]`，下一任务 = F47；F72 仍未修**。
-> F46 已给 `cleanup.ps1`、`push-branch.ps1`、`untrack-artifacts.ps1` 的审计日志显式加 `-Encoding utf8`，旧日志字节不改写。
-> 基线 **644 → 644 passed / 0 failed**（只扩展现有测试，不增测试数）、check **0 warning**；日志端到端 **3/3 PASS**，三处变异各 **exit 101 / FAILED**，复原后 control **exit 0**。
-> 本轮不跳号；按顺序取 F47（§4.7.5 的六项 `unsafe` 门禁），既有卫生欠账不在范围。
+> **cron-53 轮收尾（2026-11-28）：F47 勾 `[x]`，下一任务 = F48；F72 仍未修**。
+> F47 已实现 `E-1031` 的 `static mut` unsafe 边界并修复 sema 真实语句 unsafe 状态；`E-1032`/`E-1033`/`E-1034` 仍显式未实现。
+> 基线 **644 → 654 passed / 0 failed**（`borrow` 23→31、`sema` 51→53）、收尾 check **exit 0**、全量测试编译 **3 条既有 warning**、release **7/7 PASS**、五处变异证红并复原；conformance **85 = 79/0/6，exit 1**。
+> 实现提交 **`008e548`**。本轮不跳号；按顺序取 F48（host↔INFY 互递归锁），G9 与既有卫生欠账不在范围。
 
 > **cron-47 轮收尾（2026-11-28）：F41 勾 `[x]`，下一任务 = F42；F72 仍未修**。
 > F41 已把对象安全 trait 的真实 impl 上转接进阶段 [4]（D-62），声明类型保留为 `dyn`；阶段 [8] 仍按 D-50(c) 拒绝发射。
@@ -3005,8 +3006,8 @@
 > tour 的 `check|build|run|test` + `infy fmt --check examples/tour` 全 exit **0**、`infy conformance --report`
 > 仍 **83 = 77 Pass / 0 Fail / 6 Blocked ⇒ exit 1**（92.8%，用例只换了源、没换期望）。C 侧零改动（本轮没跑 rt/IFBC 链，
 > 下轮按 F8 的性质**必须**跑）。
-> **本轮实测另揪出一条真缺陷，登记在 F46 之后：F47**（§4.7.5 六项里 `E-1031`/`E-1032`/`E-1033`/`E-1034`
-> **四项 0 发射点**，实测 `infy check` 对"链体内写 `static mut`"给 0 error / exit 0；`src/borrow.rs` 的模块文档
+> **本轮实测另揪出一条真缺陷，登记在 F46 之后：F47**（F7 时 §4.7.5 六项里 `E-1031`/`E-1032`/`E-1033`/`E-1034`
+> **四项 0 发射点**；cron-53 已补 `E-1031`，当前状态见 §1 F47），实测 `infy check` 对"链体内写 `static mut`"给 0 error / exit 0；`src/borrow.rs` 的模块文档
 > 此前把 `E-1031` 列为已实现 = 假声称，本轮已改为"Not implemented"）。`E-1030`(3) 与 `E-0721`(2) 在发，别写成"全表都缺"。
 > **下一轮 = §1 第一个 `[ ]` = F8**（host 调用的嵌套计数在 panic 跨边界时不回滚）：正主
 > `runtime/infy_rt.c:2654` 的 `static int32_t g_host_nesting` —— `infy_host_call_event` 先 `>= 8` 判 panic 再 `++`、

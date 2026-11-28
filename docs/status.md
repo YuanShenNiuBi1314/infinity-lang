@@ -117,13 +117,13 @@ $ infy conformance --report                        # E2 轮起：§12.5 要求�
   §12.1    2-lexical                       96    13    11     0     2    84.6%     83   §2 词法（含 build 约束）  ← 非通过 2 条
   §12.1    1.3-domain-neutral              52     0     0     0     0      n/a     52   §1.3 领域中立  ← 空分类：整行都是缺口，空不等于通过
   §12.5    6.7-derive                      72     3     0     0     3     0.0%     69   §6.7–§6.8 derive  ← 非通过 3 条
-  小计 §12.1（9 个分类 / 声明 9 个，其中 0 个未运行）：规范目标 1244 · 用例 46 · Pass 43 · Fail 0 · Blocked 3 · 缺口 1198
+  小计 §12.1（9 个分类 / 声明 9 个，其中 0 个未运行）：规范目标 1244 · 用例 48 · Pass 45 · Fail 0 · Blocked 3 · 缺口 1196
   小计 §12.2（3 个分类 / 声明 3 个，其中 0 个未运行）：规范目标 256 · 用例 12 · Pass 12 · Fail 0 · Blocked 0 · 缺口 244
   小计 §12.5（8 个分类 / 声明 8 个，其中 0 个未运行）：规范目标 800 · 用例 25 · Pass 22 · Fail 0 · Blocked 3 · 缺口 775
-  合计：用例 83 · Pass 77 · Fail 0 · Blocked 6 · 通过率 92.8% · 规范目标 2300（覆盖 83，缺口 2217）
+  合计：用例 85 · Pass 79 · Fail 0 · Blocked 6 · 通过率 92.9% · 规范目标 2300（覆盖 85，缺口 2215）
   空分类（一条用例都没有，所以 §12 这一行完全没有被检查）：1.3-domain-neutral（缺口 52） · 10.9-std（缺口 84） · 11.1-host-protocol（缺口 60）
   非通过用例（6 条 · Blocked ≠ Pass ≠ Fail）：… 逐条打 defect=F34 / F35 / F36 / F37 与「期望 … / 实得 …」首行
-conformance report — 83 条用例：Pass 77 · Fail 0 · Blocked 6 ⇒ exit 1
+conformance report — 85 条用例：Pass 79 · Fail 0 · Blocked 6 ⇒ exit 1
 $ echo $?
 1                                                  # 退出码裁定 = 偏差 D-48(a)：有 Blocked 或覆盖不足 ⇒ 不是 0
 $ infy conformance --category 7.8-ifbc             # 过滤运行只跑 2 条，其余 19 个分类打 `-` / 「未运行」
@@ -134,17 +134,17 @@ error: `infy conformance --update-golden` 被拒绝：§12.4 要求显式授权�
 
 > **一行口径（F6 轮，2026-10-17）**：`infy fmt --check examples/tour` 从本轮起 **exit 0**（偏差 **D-17** 已裁 = §9.5 胜、样例侧改写到规范形态）。下文各轮小节里的 `exit 2`（F6 未裁决）、生成 C11 **12513** 字节、`build-id 4d8250b5…55ba`、节点表行号 **8/9/10/11/16/19** 全是**裁决前那棵树**的当时实测值，保留为历史；现值 = **12512** / **`d7c4408e…370015`** / **7/8/9/10/16/20**（产物 199975 与段 blob 738 没动）。这三组数只随 tour 的字节动。**F8 轮再加一句口径**：产物字节是**宿主镜像**的函数，`infy_rt.c` 一动它就动 ⇒ 该行写作时的该行写作时的本机现值 **200700**（宿主镜像 199898；**F12 轮 200644 → 200700** = `infy_rt.c` 多了 `infy_cleanup_cancel`，+56 字节；**F17 轮 → 204548、F18 轮 → 205060**，现值以本文件的 `artifact ok` 那行为准），而 build-id / C11 / 节点表行号三组没动（它们的输入里没有宿主镜像） —— 谁把规范化回滚掉，CI 步 12 的门禁与 `fmt::tests::the_tour_sources_are_the_9_5_fixpoint` 会同时红，不会静默。
 
-644 项按模块（`cargo test --offline --lib -j 1 -- --list` 逐条分组计数，合计 644；**F45 轮实测** = 640 + 4：`fmt` 41 → **43**、`cli` 62 → **64**；**F44 轮实测** = 638 + 2：`cli` 60 → **62**；**F43 轮实测** = 635 + 3：`cli` 57 → **60**；**F42 轮实测** = 631 + 4：`sema` 47 → **51**；**F41 复核轮实测** = 628 + 3：`sema` 45 → **47**、`parser` 15 → **16**；**F41 首轮实测** = 622 + 6：`sema` 40 → **45**、`codegen` 37 → **38**；**F40 轮实测** = 619 + 3：`cli` 55 → **57**、`stdlib` 4 → **5**；**F17 轮实测** = 上一档 613 + 6：`artifact` 18 → **24**（EnvOffsets 写回读、区段推导、拒绝、渲染六锁 = P42）；**上一档 F16 轮实测** = 上一档 606 + 7：`cli` 48 → **55**；**上一档 F15 轮实测** = 上一档 583 + 23：新模块 `fmtstr` 0 → **10** · `macro_expand` 35 → **40** · `sema` 37 → **40** · `codegen` 34 → **37** · `parser` 14 → **15** · `cli` 47 → **48**；**上一档 F14 轮实测** = 上一版 579 + 4：`sema` 35 → **37** · `codegen` 33 → **34** · `borrow` 22 → **23**；上一版 570 = F12/F53 轮实测，再上一版 561 = F11 轮实测）：
+654 项按模块（`cargo test --offline --lib -j 1 -- --list` 逐条分组计数，合计 654；**F47 轮实测** = 644 + 10：`borrow` 23 → **31**、`sema` 51 → **53**；**F45 轮实测** = 640 + 4：`fmt` 41 → **43**、`cli` 62 → **64**；**F44 轮实测** = 638 + 2：`cli` 60 → **62**；**F43 轮实测** = 635 + 3：`cli` 57 → **60**；**F42 轮实测** = 631 + 4：`sema` 47 → **51**；**F41 复核轮实测** = 628 + 3：`sema` 45 → **47**、`parser` 15 → **16**；**F41 首轮实测** = 622 + 6：`sema` 40 → **45**、`codegen` 37 → **38**；**F40 轮实测** = 619 + 3：`cli` 55 → **57**、`stdlib` 4 → **5**；**F17 轮实测** = 上一档 613 + 6：`artifact` 18 → **24**（EnvOffsets 写回读、区段推导、拒绝、渲染六锁 = P42）；**上一档 F16 轮实测** = 上一档 606 + 7：`cli` 48 → **55**；**上一档 F15 轮实测** = 上一档 583 + 23：新模块 `fmtstr` 0 → **10** · `macro_expand` 35 → **40** · `sema` 37 → **40** · `codegen` 34 → **37** · `parser` 14 → **15** · `cli` 47 → **48**；**上一档 F14 轮实测** = 上一版 579 + 4：`sema` 35 → **37** · `codegen` 33 → **34** · `borrow` 22 → **23**；上一版 570 = F12/F53 轮实测，再上一版 561 = F11 轮实测）：
 `lexer` 79 · `derive` **58**（**F9 轮 +1** = `generated_integer_literals_use_the_single_source_literal_shape`，把派生体的整数字面量钉在 parser 那一支形状上） · `fmt` **43**（**F45 轮 +2** = `check_file` 对非 `.infy` 与排除项返回跳过且零诊断；**F6 轮 +1** = `the_tour_sources_are_the_9_5_fixpoint`，把 `examples/tour` 读回来逐字节比它自己的 §9.5 输出；**F10/F51 轮 +1** = `a_discriminant_wider_than_u128_is_reprinted_not_dropped`，格式化器不许把放不下 `u128` 的判别式整段删掉） · `cli` **64**（**F45 轮 +2** = 显式非 `.infy` 零写盘跳过、最近 `.infyfmt` 与 CLI 行宽覆盖；**F44 轮 +2** = 裸 `fmt` 只写 stdout 且不写盘、`-w` 单独写盘与多文件默认零写盘拒绝（D-64）；**F43 轮 +3** = 未知开关统一拒绝、按命令白名单与缺值、conformance 独立解析器；C5 轮 16 → D1(2) 轮 20 → D2 轮 28 → D3 轮 33 → E2 轮 38 → F2 轮 39 → F4 轮 41 → F5 轮 46 → **F10/F51 轮 47** = `VALUE_OPTS` 的逐项跳值 + 取值点源码回扫 + 三条命令的目录参数本体 + 空目录/缺 module 的显式失败 + `expand --derive` 的显式拒绝 + `over_wide_discriminants_stop_check_instead_of_wrapping` 的端到端 exit 2） ·
 `macro_expand` **40**（**F15 轮 +5** = 内建 `fmt!` 的阶段 [2] lowering 五锁，见 P40） · `btrack` **34**（D1(1) 前是 0，D1(2) 轮 23 → 30，**F2 轮 +1** = wheel 归档里每个成员按自己的 local header 偏移取数据，**F58 轮 +3** = 3.13 能力表的版本契约三方向校验） ·
-`atrack` **27**（D3 轮新建，此前是 1 行占位） · `codegen` **38**（**F15 轮 +3** = `fmt` 的 specs 表与实参数组发射、具名实参索引、放不下载体的点名拒绝；D3 轮 22 → 26，**F4 轮 +1** = 合法 `dyn` 形参在阶段 [8] 以条款号被拒；**F12 轮 27 → 33** = +7 条新锁（三种移动形式各一条 `cancel`/`pop` 成对、`return P { s }` 的字面量移动、借用**不**取消、无清理项**不**取消、帧局部带析构器按条款号被拒）与 −1 条被改写掉的 `moving_an_owned_binding_is_refused`（它锁的正是本轮关掉的那个缺口）） · `pkg` 24 · `sema` **51**（**F42 轮 +4** = `self.field` 在 inherent/trait impl 的检查体里解析、`mut self` 解析、参数/返回类型中的 `Self` 递归替换与未知字段/自由 `self` 负例；**F41 复核轮 +2** = 不可分发接收者/`Self` 参数/无接收者反例与 `where Self: Sized` 豁免，见偏差 D-62；**F13 轮 +6** = 负字面量取上下文类型、每个已知上下文的站点各一对正反例、移位量按 §4.12 排除、带后缀字面量按自己的范围取负，见下文 F13 一节；**F9 轮 +1** = `a_derived_body_reaches_stage_4_on_one_shared_span`，同时把 F49 那条 span 碰撞量成锁点；**F10/F51 轮 +1** = `over_wide_enum_discriminants_are_e0042_and_never_a_wrap`，两条超宽判别式各一条 `E-0042`、续号不得级联、`u64::MAX` 的收集不再算术溢出；**F11 轮 +5** = `a_const_read_is_the_array_length`（`[u32; N]` = 4、`[u32; 2 + 3]` = 5、写得出来的 `[u32; 0]` 仍是 0，外加"`struct` 写在 `const` 之前"那一半现在是显式 `E-0131`）、`an_unevaluable_array_length_is_e0131`（码集**恰一条**且字段形状是 `<invalid>` 而不是 `[u32; 0]`）、`an_over_wide_array_length_does_not_wrap`（`2^64` / 宽于 `u128` / `-1` 三支）、`a_repeat_expression_length_reports_once`（`[0u32; 1 / 0]` 只留 `E-0062`）、`an_untyped_binding_without_initializer_is_still_e0131`，见下文 F11 一节） ·
+`atrack` **27**（D3 轮新建，此前是 1 行占位） · `codegen` **38**（**F15 轮 +3** = `fmt` 的 specs 表与实参数组发射、具名实参索引、放不下载体的点名拒绝；D3 轮 22 → 26，**F4 轮 +1** = 合法 `dyn` 形参在阶段 [8] 以条款号被拒；**F12 轮 27 → 33** = +7 条新锁（三种移动形式各一条 `cancel`/`pop` 成对、`return P { s }` 的字面量移动、借用**不**取消、无清理项**不**取消、帧局部带析构器按条款号被拒）与 −1 条被改写掉的 `moving_an_owned_binding_is_refused`（它锁的正是本轮关掉的那个缺口）） · `pkg` 24 · `sema` **53**（**F47 轮 +2** = `E-1030` unsafe 外反例与真实 `StmtKind::Unsafe` 进入/恢复；**F42 轮 +4** = `self.field` 在 inherent/trait impl 的检查体里解析、`mut self` 解析、参数/返回类型中的 `Self` 递归替换与未知字段/自由 `self` 负例；**F41 复核轮 +2** = 不可分发接收者/`Self` 参数/无接收者反例与 `where Self: Sized` 豁免，见偏差 D-62；**F13 轮 +6** = 负字面量取上下文类型、每个已知上下文的站点各一对正反例、移位量按 §4.12 排除、带后缀字面量按自己的范围取负，见下文 F13 一节；**F9 轮 +1** = `a_derived_body_reaches_stage_4_on_one_shared_span`，同时把 F49 那条 span 碰撞量成锁点；**F10/F51 轮 +1** = `over_wide_enum_discriminants_are_e0042_and_never_a_wrap`，两条超宽判别式各一条 `E-0042`、续号不得级联、`u64::MAX` 的收集不再算术溢出；**F11 轮 +5** = `a_const_read_is_the_array_length`（`[u32; N]` = 4、`[u32; 2 + 3]` = 5、写得出来的 `[u32; 0]` 仍是 0，外加"`struct` 写在 `const` 之前"那一半现在是显式 `E-0131`）、`an_unevaluable_array_length_is_e0131`（码集**恰一条**且字段形状是 `<invalid>` 而不是 `[u32; 0]`）、`an_over_wide_array_length_does_not_wrap`（`2^64` / 宽于 `u128` / `-1` 三支）、`a_repeat_expression_length_reports_once`（`[0u32; 1 / 0]` 只留 `E-0062`）、`an_untyped_binding_without_initializer_is_still_e0131`，见下文 F11 一节） ·
 `ifbc` **22**（D4(3) 轮 +2 = 双侧文本锁点） · `hir` **22**（**F4 轮 +1** = `docs/internals/runtime-abi.md` §1 写出的 vtable 偏移被读回来与布局器比；**F11 轮 +1** = `an_over_wide_array_length_has_no_layout_at_stage_7`，第二个长度读取口 `literal_len` 也不许把 `2^64` 折成 0） · `artifact` 24 ·
-`toml` 15 · `borrow` **23**（**F7 轮 15 → 22** = `E-0121` 的判据从「链内存活绑定」换到「全局可变路径」后的 3 条正例 + 7 条反例（含 A4 轮留下的 3 条边界）+ 1 条 span 锁点，见下文 F7 一节） · `sha256` 12 · `conformance` **19**（E1 轮新建 0 → 11，**E3 轮 +3** = 文档表的逐格回核 + §12.4 红线的机检 + 四份文档各须重申红线，**F1 轮 +3** = `.github/workflows/ci.yml` 的命令覆盖面 / 四个重写夹具的开关绝不设 / Windows-only 与两条防假红守卫，**F3 轮 +1** = `.gitignore` 的一次性产物名单形状（按"谁产生它"列的六条一条不能少）+ 反向红线（不得宽到吞掉 `*.bin`/`*.md`/`*.rs` 或整个目录）+ 每个 `scripts/*.ps1` 的审计日志必须落在 `logs/`，**F1 收尾 +1** = 语料 EOL 例外必须声明在全局规则之后） · `codes` 9 ·
-`fmtstr` **10**（**F15 轮新建** = §10.11 格式串的编译期解析，阶段 [4]/[8] 共用同一份实现，`InfyFmtWhich` 的枚举名与 `runtime/infy_rt.h` 同源） · `parser` **16**（**F41 复核轮 +1** = 接收者简写保留 `&self`/`self` 形状与 `SelfTy` 解析；**F15 轮 +1** = `a_macro_call_arm_body_does_not_swallow_the_later_arms`：宏调用做臂体时不再吞掉后面的臂（**F63**）；D3 轮 +1 = §3.6 的 `@c` 语句形态；**F9 轮 +1** = `every_integer_spelling_reaches_the_ast_as_the_single_literal_shape`，即 F2 轮欠的那条 `primary` 臂顺序锁；**F10/F51 轮 +1** = `a_discriminant_wider_than_u128_is_still_recorded_as_written`，宽于 `u128` 的判别式必须仍是"写过"的形状且 `Span` 指得住字面量；**F53 轮 +3** = 链体顶层的 `goto`/`start`/`start_flag` 各报 `E-0300` 且**必须返回**（修前这三个语料把 `infy check` 挂死，见下文 F53 一节）+ 链体遇到非语句记号只报一次并前进 + 挂在宿主语句上的 `goto` 不受这条新诊断影响） · `base64` 7 · `stdlib` **5** · `diag` 2 = **644**（逐模块相加：79+58+43+**64**+**40**+**34**+27+**38**+24+**51**+22+22+**24**+15+23+12+19+9+**16**+7+5+2+**10**，与 `-- --list` 的 644 行一致；F45 轮 +4 = `fmt` 两条 + `cli` 两条；F44 轮 +2 = `cli` 两条；F43 轮 +3 = `cli` 三条；F42 轮 +4 = `sema` 四条；F41 复核轮 +3 = `sema` 两条 + `parser` 一条）。
+`toml` 15 · `borrow` **31**（**F47 轮 +8** = `E-1031` 全局读/写、语句 unsafe 恢复、局部遮蔽、与 `E-0121` 独立、索引读、显式 move、static 初值；**F7 轮 15 → 22** = `E-0121` 的判据从「链内存活绑定」换到「全局可变路径」后的 3 条正例 + 7 条反例（含 A4 轮留下的 3 条边界）+ 1 条 span 锁点，见下文 F7 一节） · `sha256` 12 · `conformance` **19**（E1 轮新建 0 → 11，**E3 轮 +3** = 文档表的逐格回核 + §12.4 红线的机检 + 四份文档各须重申红线，**F1 轮 +3** = `.github/workflows/ci.yml` 的命令覆盖面 / 四个重写夹具的开关绝不设 / Windows-only 与两条防假红守卫，**F3 轮 +1** = `.gitignore` 的一次性产物名单形状（按"谁产生它"列的六条一条不能少）+ 反向红线（不得宽到吞掉 `*.bin`/`*.md`/`*.rs` 或整个目录）+ 每个 `scripts/*.ps1` 的审计日志必须落在 `logs/`，**F1 收尾 +1** = 语料 EOL 例外必须声明在全局规则之后） · `codes` 9 ·
+`fmtstr` **10**（**F15 轮新建** = §10.11 格式串的编译期解析，阶段 [4]/[8] 共用同一份实现，`InfyFmtWhich` 的枚举名与 `runtime/infy_rt.h` 同源） · `parser` **16**（**F41 复核轮 +1** = 接收者简写保留 `&self`/`self` 形状与 `SelfTy` 解析；**F15 轮 +1** = `a_macro_call_arm_body_does_not_swallow_the_later_arms`：宏调用做臂体时不再吞掉后面的臂（**F63**）；D3 轮 +1 = §3.6 的 `@c` 语句形态；**F9 轮 +1** = `every_integer_spelling_reaches_the_ast_as_the_single_literal_shape`，即 F2 轮欠的那条 `primary` 臂顺序锁；**F10/F51 轮 +1** = `a_discriminant_wider_than_u128_is_still_recorded_as_written`，宽于 `u128` 的判别式必须仍是"写过"的形状且 `Span` 指得住字面量；**F53 轮 +3** = 链体顶层的 `goto`/`start`/`start_flag` 各报 `E-0300` 且**必须返回**（修前这三个语料把 `infy check` 挂死，见下文 F53 一节）+ 链体遇到非语句记号只报一次并前进 + 挂在宿主语句上的 `goto` 不受这条新诊断影响） · `base64` 7 · `stdlib` **5** · `diag` 2 = **654**（逐模块相加：79+58+43+**64**+**40**+**34**+27+**38**+24+**53**+22+22+**24**+15+31+12+19+9+**16**+7+5+2+**10**，与 `-- --list` 的 654 行一致；F47 轮 +10 = `borrow` 八条 + `sema` 两条；F45 轮 +4 = `fmt` 两条 + `cli` 两条；F44 轮 +2 = `cli` 两条；F43 轮 +3 = `cli` 三条；F42 轮 +4 = `sema` 四条；F41 复核轮 +3 = `sema` 两条 + `parser` 一条）。
 
 - 词法、语法、`fmt`(§9.5 十四条规则)、`macro_expand`(§6.1–§6.5)、`derive`(§6.7)、诊断码表、
   类型检查（§4.1/§4.2/§4.3/§4.6/§2.8/§4.13/§8.2）、包与依赖（§5.2/§5.3/§5.7/§5.8）、
-  借用检查（`E-1001`/`E-1002`/`E-1004`/`E-1005`/`E-1006`/`E-0121` 正反例）、哈希与 base64 与 TOML 往返、
+  借用检查（`E-1001`/`E-1002`/`E-1004`/`E-1005`/`E-1006`/`E-0121`/`E-1031` 正反例）、哈希与 base64 与 TOML 往返、
   `infy` CLI 自身、IFBC Rust 侧编码/解码/反汇编：都有上表的测试。
 - **仍没有一项独立单测**：仍是 1 行占位的 `host.rs`/`doc.rs`（`atrack.rs` 的占位状态在 D3 轮结束，27 项；`conformance.rs` 的在 E1 轮结束，F1 轮到 **17** 项 + 83 条外部用例）。
   `btrack.rs`（§7.7 B 轨）的零单测状态在 **D1(1) 轮**结束（23 项，D1(2) 轮 → **30** 项，锁 §7.7.1 探针、§7.7.2 五个扫描项、
@@ -160,7 +160,7 @@ error: `infy conformance --update-golden` 被拒绝：§12.4 要求显式授权�
 `infy build` **自 C3 轮起跑完 §7.1 阶段 [1]–[9]**：前端 → HIR → C11 → 用 A 轨 `cc` 链成宿主镜像 →
 追加 §7.4 段容器与 64 字节段尾，`infy artifact info` 读得回自己刚产出的文件（P4/P13/P14），故 exit **0**。
 阶段 [10] 的 **lock 比对自 F16 轮起可用**（`infy artifact verify`：`.inf sum` ↔ `MODULE.infy.lock` 的 `dirh` 双向逐条，不符 = `E-0560` + exit 7，裁定 = 偏差 **D-59**，实测见 `docs/coverage.md` 的 **P41**）；仍未做的是 **sumdb 记录/inclusion proof**（G21）与**运行时自校验**（`infy_rt.c` 把 `off_sum`/`len_sum` 读进 `InfyMetaFixed` 之后没人碰）；
-`doc`/`lib pack`/`bench` 仍显式报"未实现"（exit 1）；**`infy conformance --report` 自 E2 轮起输出 §12.5 要求的逐分类通过率**（83 条用例 = 77 Pass / 6 Blocked / 0 Fail、覆盖 83/2300 ⇒ 仍不是合规声称，见下文 E2 一节与 P29）；**`infy ifbc dump|verify` 自 D2 轮起可用**（§7.8.4，见下文 D2 一节；今天真产物的 `.inf ifbc` 恒空 = F29，命令对此明打为空而不假称校验过）；**`run` 自 C4 轮起真执行**（§13.4 的
+`doc`/`lib pack`/`bench` 仍显式报"未实现"（exit 1）；**`infy conformance --report` 自 E2 轮起输出 §12.5 要求的逐分类通过率**（85 条用例 = 79 Pass / 6 Blocked / 0 Fail、覆盖 85/2300 ⇒ 仍不是合规声称，见下文 E2 一节与 P29）；**`infy ifbc dump|verify` 自 D2 轮起可用**（§7.8.4，见下文 D2 一节；今天真产物的 `.inf ifbc` 恒空 = F29，命令对此明打为空而不假称校验过）；**`run` 自 C4 轮起真执行**（§13.4 的
 开发态 = [7]-[9] 建到临时目录 + 立即执行，退出码按 §13.4，见下文 C4 一节）；**`test` 自 C5 轮起真执行**（§5.9 的
 测试构建 + 生成的 `#[test]` harness，退出码 0/1/3 按 §13.4，见下文 C5 一节；`bench` 留在未实现里是因为 §13.4
 根本没有这个子命令，它是 `infy test --bench`）；
@@ -778,12 +778,12 @@ rt harness **32335 assertions / 0 failures** exit 0（在 `target/scratch` 里�
 `runtime/fixtures`，而**真产物的 `.inf ifbc` 恒空**（F29），命令对此明打"0 个 B 轨模块"而不假称校验过；
 `infy build` 自 C3 轮起 exit **0**：阶段 [1]–[9] 全通，产物容器可被 `infy artifact info` 与 C 侧运行时读回；
 **`infy run` 自 C4 轮起 exit 0/3 真执行**，见上文 C4 一节；**`infy test` 自 C5 轮起 exit 0/1/3 真执行**，
-见上文 C5 一节。**`infy conformance --report` 自 E2 轮起输出 §12.5 要求的逐分类通过率**（退出码裁定 = 偏差 D-48，见下文 E2 一节；83 条用例只覆盖 §12 目标的 3.6%，所以那份通过率不是合规声称）。`bench` 留在这一列是因为 §13.4 根本没有 `infy bench`，它是 `infy test --bench`；
+见上文 C5 一节。**`infy conformance --report` 自 E2 轮起输出 §12.5 要求的逐分类通过率**（退出码裁定 = 偏差 D-48，见下文 E2 一节；85 条用例只覆盖 §12 目标的 3.7%，所以那份通过率不是合规声称）。`bench` 留在这一列是因为 §13.4 根本没有 `infy bench`，它是 `infy test --bench`；
 `infy test --cov` 同样显式 exit 1 —— §12.4 的 `-O0` 节点表插桩没有任何阶段产出，F22）；
 A 轨的 §7.6.2 工具链发现/注册与 `recipe.toml` 审计（F32）、§7.6.5 反向导出与 §7.6.6 进程隔离（F33）、§11 `HostApi`（`src/host.rs`）、
 `infy doc`（`src/doc.rs`）同样未实现 —— 这两个文件当前是 1 行占位（`src/atrack.rs` 的占位状态在 D3 轮结束、`src/conformance.rs` 的在 E1 轮结束，`infy conformance` 的命令行在 E2 轮接上）。
 §12 还缺的不是表格而是**量与实现**：逐分类通过率已落成 `docs/coverage.md` §6 与 README 的缺口表（**E3 轮**），
-而 §12 要求的 2300 条里这里只有 83 条，三个分类结构性空着（F38 / F19 / `host.rs`），§12.4 的等价性矩阵一档跑不了。
+而 §12 要求的 2300 条里这里现有 85 条（F47 轮 +2），三个分类结构性空着（F38 / F19 / `host.rs`），§12.4 的等价性矩阵一档跑不了。
 HIR（`src/hir.rs`）于 C1 轮落成**声明层**；**语句/表达式级 IFIR 仍没有独立表示**（C2 是 AST→C 直接发射），
 因此后端与阶段 [7] 之间没有可优化的中间层。
 `codegen` 明确拒绝、没有假成功的构造：闭包、`dyn`、`@embed` 的 B 轨半边（F29）、A 轨 §7.6.4 未发射的那五类跨边界类型（F31 / 偏差 D-46(e)）、A 轨 `extern` 调用、
@@ -794,8 +794,8 @@ HIR（`src/hir.rs`）于 C1 轮落成**声明层**；**语句/表达式级 IFIR 
 `pop_run` 一并清掉，成对关系由 `codegen::tests` 里核对 `cleanup_ledger`（push 数 == `pop_run` + `pop_noop` + `cancel` 数）的**六条**锁点钉住，其中借用 `&s` 那条锁的是反方向：不许取消。
 
 **本实现不声称「INFY v2.0 兼容」**：§12 的 2300 个用例（§12.1 的 1244 + §12.2 的 256 + §12.5 的 800）
-这里只有 **83 条**（E1 轮搬运，E2 轮起 `infy conformance --report` 打逐分类通过率，E3 轮落进 `docs/coverage.md` §6），
-覆盖 83/2300 ≈ 3.6% ⇒ 不声称。**这条在本文件里挂了三轮的旧话（"外部用例为 0、通过率不可测"）由 E3 轮改正** ——
+这里现有 **85 条**（E1 轮首批 83 条，F47 轮 +2，E2 轮起 `infy conformance --report` 打逐分类通过率，E3 轮落进 `docs/coverage.md` §6），
+覆盖 85/2300 ≈ 3.7% ⇒ 不声称。**这条在本文件里挂了三轮的旧话（"外部用例为 0、通过率不可测"）由 E3 轮改正** ——
 它是 A3 那轮写下的、E1/E2 之后就没再对回证据的文档谎报，同族认法见经验库 `infy-doc-claims-vs-evidence`。
 
 ## D1(2) 轮（2026-10-15）：阶段 [6a] 接进 CLI，C 侧第一次装载一份 `@py` 的真镜像
@@ -1081,7 +1081,7 @@ B 轨用例声明 `requires = ["python"]`，清单里写 `@PY_MINOR@` 由运行�
 
 **验收（逐分类通过率，实测输出见上文"已跑通的端到端验收"的 `infy conformance --report` 段）**：
 20 行逐分类（§12.1 的 9 + §12.2 的 3 + §12.5 的 8）+ 三档小计 + 合计，
-**83 条用例 = Pass 77 · Fail 0 · Blocked 6 · 通过率 92.8% · 规范目标 2300（覆盖 83，缺口 2217）**。
+**85 条用例 = Pass 79 · Fail 0 · Blocked 6 · 通过率 92.9% · 规范目标 2300（覆盖 85，缺口 2215）**。
 命令层的这三档数字与 E1 轮 `conformance::tests` 在测试里跑出的**完全相同** —— 这不是巧合而是要求：
 运行器只有 `cli::check_verdict` 一条路径（D-47(h)），所以"命令打的分"与"测试算的分"必须同源。
 
@@ -2213,3 +2213,26 @@ conformance **83 = 77 Pass / 0 Fail / 6 Blocked，exit 1**。
 
 **边界**：D-65 只裁 `fmt` 的文件选择与配置消费，不声称 §9.5 以外表面已实现。下一任务按顺序取
 **F46**（三份 PowerShell 审计脚本的 UTF-8 日志），F72 的阶段 [8] std 调用发射仍未修。
+
+## F47 轮（2026-11-28，cron-53）：`static mut` 的 unsafe 边界与语句状态恢复
+
+§4.7.5 的六项本轮逐条定状态：`E-1030`（裸指针解引用）、`E-0721`（unsafe 外调 A 轨）、
+`E-1031`（unsafe 外读写 `static mut`）已实现；`E-1032`（`unsafe trait`/`unsafe fn`）、
+`E-1033`（union 非活跃变体）、`E-1034`（`transmute`）仍显式未实现，不以空臂冒充完成。
+`E-1031` 与 `E-0121` 独立：前者要求责任边界，后者判多焦点竞争。
+
+实现覆盖全局读、写、共享/可变借用、显式 move 与 static 初值中的直接全局读；复杂赋值目标
+`A[I]` 只豁免根 place 的写语义，索引 `I` 仍按读检查；局部同名绑定遮蔽全局时不误报。
+sema 的 `StmtKind::Unsafe` 现在保存/恢复 `in_unsafe`。parser 的普通 block 会把 unsafe 优先
+解析成表达式，只有 chain 顶层语句路径生成真实 `StmtKind::Unsafe`，两条语句锁点因此使用 chain。
+
+**实测**：开工 check exit 0 / 3 warnings、test **644/0**；收尾 check exit 0（缓存无输出）、test
+**654 passed / 0 failed**（`borrow` 23→**31**、`sema` 51→**53**），release build exit 0。
+`scripts/f47-e2e.py --apply` **7/7 PASS**；`[lints]` 不能降级 `E-1031`，lenient 也不能隐藏它。
+五处变异各 **exit 101 / 指定测试 FAILED**，按字节 + SHA-256 + CRLF 复原后 control **exit 0**。
+首轮 sema 变异曾假绿，根因是夹具走了表达式 unsafe 臂；改成 chain 语句后真实证红。
+tour 七连全 0，C11 **12512**、产物 **205060**、build-id `d7c4408e…370015`、节点表
+7/8/9/10/16/20 未变；C 四链全 0，rt **32387/0**，IFBC 两侧各 **180/180**；
+conformance **85 = 79 Pass / 0 Fail / 6 Blocked，exit 1**。实现提交 **`008e548`**。
+
+**边界**：G9 的 `E-1031`…`E-1034` 全套正反语料与变异仍未完成；F72 未修。下一任务 = **F48**。

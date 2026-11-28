@@ -199,18 +199,17 @@ UB-006（spec:675）「跨链无锁可变共享 ⇒ 必须 `E-0121` 编译错误
 "证明不了就报"，不是"看见全局就报"）。豁免只给 §4.3 点名的载体：`Arc<..>`（sema 里 `Ty::Rc{atomic:true}`）
 与 `Mutex`/`RwLock`/`Channel`/`Guard`；非原子 `Rc` **不豁免**（引用计数本身就是竞争对象）。
 
-**明确未做、不许当成已做**（登记为 BACKLOG F47 与本段的剩余面）：
+**D-19 剩余面（④ 已由 F47 实现，其余仍未做）**：
 ① 读侧与写侧的竞争（§13 只写「写同一绑定」，实现只做写）；② 经 `Mutex`/`Channel` 句柄的**方法调用**
 跨链访问不做语义分析（只按类型豁免）；③ 闭包捕获跨焦点、跨链裸 `&mut T` 这两条 §4.3 危险面在当前前端
 **不可表达**（`start(chain=…)` 不带实参，闭包没有跨焦点通道），因此对应判据不存在发射点 —— 这不是
-"已实现并通过"，是"没有通往它的路径"；④ `E-1031`（§4.7.5 的 `static mut` 必须 `unsafe`）全链路无发射点，
-`src/borrow.rs` 的模块文档此前把它列为已实现，是假声称，现已改为显式"未实现"并注明 F47。
+"已实现并通过"，是"没有通往它的路径"；④ F7 时 `E-1031` 全链路无发射点，模块文档此前列为已实现确是假声称；**F47（cron-53，提交 `008e548`）已实现该门禁**。unsafe 外全局读/写/借用/显式 move/static 初值直接读均报 `E-1031`，unsafe 内放行且退出恢复；复杂 place 的索引读不被写目标豁免，局部遮蔽不误报。`E-1031` 与 `E-0121` 独立，0006 的源改为 unsafe 包装但期望仍为两条 `E-0121`，新增 0008/0009 正反例。`E-1032`/`E-1033`/`E-1034` 仍未实现。
 **锁定点**：`borrow::tests` 的 `numeric_global_written_by_two_chains_is_e0121`、
 `restarted_chain_global_write_is_e0121`、`global_written_from_a_callable_body_is_e0121`、
 `chain_local_var_across_start_is_not_e0121`、`single_chain_never_restarted_is_clean`、
 `arc_carrier_global_is_clean`、`shadowed_local_write_is_clean`、`e0121_reports_the_write_site_and_the_declaration`
 （+ 原有 3 条不误报的边界）；外部用例 `conformance/cases/4.7-ownership/4.7-ownership-0006` 的源已换成
-两条链写同一 `static mut` 的形状（`expect = ["E-0121","E-0121"]`，仍 Pass）。
+两条链写同一 `static mut` 的形状（`expect = ["E-0121","E-0121"]`，仍 Pass）；F47 把两处写包进 unsafe 以避免新增 `E-1031`，期望未改。
 **若审签否决 (b)**（即认为链内 `var` 也该报），要改的是 `emit_races` 的入选集与 0006 用例的源，
 而不是回滚 (a) 与 span 两条。
 
