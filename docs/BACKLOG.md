@@ -1789,7 +1789,7 @@
       （`parser` 16 → **17**），check exit 0；tour 七连全 0，conformance **85 = 79/0/6，
       exit 1**。实现提交 **`25c9683b4d4cffe0e539978580f4821a06cf85ef`**。
 
-- [x] F55 **以 `return v;` 收尾、没有尾表达式的函数体不再误报 `E-0053 · 缺少返回值`**（2026-11-29，cron-59 完成；实现提交见 RUNLOG cron-59 做账行）：
+- [x] F55 **以 `return v;` 收尾、没有尾表达式的函数体不再误报 `E-0053 · 缺少返回值`**（2026-11-29，cron-59 完成；实现提交 **`cfcd41da813c8f21390bfbd93724e44553935193`**）：
       `sema.rs` 的函数体检查只看 `Block::tail`，`None` 那一支无条件报 `E-0053`，于是
       `fn g() -> i64 { return 5; }` 被拒 —— 而诊断自己的 `note` 写着"函数体没有尾表达式**也没有 return**"，
       与现场矛盾（实测 `infy check target/scratch/f13/m1` = exit **2**；用 `target/scratch/f11/infy-old.exe`
@@ -1800,7 +1800,7 @@
       验收：`return v;` 收尾（含分支里每条路径都 return）的函数体不再报 `E-0053`，成对锁点 =
       `fn g() -> i64 { return -128; }` 干净 / `fn g() -> i64 { }` 仍 `E-0053`；改动面 =
       体尾判据要引入"该路径是否已发散"（`Ty::Never` 已有），别把 `if` 缺一支也放过去。
-      实测 **672 passed / 0 failed**（`sema` +6、`codegen` +1），release e2e **14/14**、9 处变异证红且 control 全绿；缺 else、guard、fallthrough、空体与 break 均仍被拒绝。实现提交见 RUNLOG cron-59 做账行。
+      实测 **672 passed / 0 failed**（`sema` +6、`codegen` +1），release e2e **14/14**、9 处变异证红且 control 全绿；缺 else、guard、fallthrough、空体与 break 均仍被拒绝。实现提交 **`cfcd41da813c8f21390bfbd93724e44553935193`**。
 
 - [ ] F56 **`const`/`static` 初值不做类型检查，构造器实参与模式字面量不在 D-55(d) 的上下文清单里**（F13 轮量到，未改）：
       ① `const K: u8 = 1i32;` 实测 `infy check` **exit 0** 且 `infy build` **exit 0** —— 初值走 §2.12 的
@@ -2449,7 +2449,7 @@
 
 > **cron-59 轮收尾（2026-11-29）：F55 勾 `[x]`，下一任务 F56；F72/F73/F74 仍未修**。
 > 显式 return 与所有路径返回的 if/match/块不再误报；缺 else、guard、可穿过路径、空体与 break 仍拒绝；后端不为返回路径生成结果临时量，并区分标量与聚合零初始化。
-> 基线 **665 → 672 passed / 0 failed**（`sema` 57→63、`codegen` 40→41）、check **exit 0 / 3 条既有 warning**；release e2e **14/14 PASS**、9 处变异证红并复原、control 全绿；tour 七连全 0；conformance **85 = 79/0/6，exit 1**。实现提交见 RUNLOG cron-59 做账行。
+> 基线 **665 → 672 passed / 0 failed**（`sema` 57→63、`codegen` 40→41）、check **exit 0 / 3 条既有 warning**；release e2e **14/14 PASS**、9 处变异证红并复原、control 全绿；tour 七连全 0；conformance **85 = 79/0/6，exit 1**。实现提交 **`cfcd41da813c8f21390bfbd93724e44553935193`**。
 > 本轮不跳号；下一任务为 F56。推送结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
 
 > **cron-58 轮收尾（2026-11-29）：F54 勾 `[x]`，下一任务 F55；F72/F73/F74 仍未修**。

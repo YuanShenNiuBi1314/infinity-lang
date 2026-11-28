@@ -15,7 +15,7 @@ SOURCE_FILES = [
     "docs/BACKLOG.md", "docs/status.md", "docs/coverage.md",
     "docs/spec-deviations.md", "docs/RUNLOG.md", "README.md",
 ]
-DOC_FILES = ["docs/BACKLOG.md", "docs/status.md", "docs/RUNLOG.md"]
+DOC_FILES = ["docs/BACKLOG.md", "docs/status.md", "docs/RUNLOG.md", "scripts/f55-commit.py"]
 
 
 def run(args, check=True):
@@ -70,7 +70,7 @@ def main():
             text = path.read_text(encoding="utf-8")
             if old not in text and new in text:
                 continue
-            if text.count(old) != (2 if name.endswith("BACKLOG.md") else 1):
+            if text.count(old) != (3 if name.endswith("BACKLOG.md") else 1):
                 raise RuntimeError(f"{name}: commit-reference anchor mismatch")
             path.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
         path = ROOT / "docs/RUNLOG.md"

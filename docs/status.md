@@ -2351,4 +2351,4 @@ exit 1**。裁定 = **D-70**，实现提交 **`25c9683b4d4cffe0e539978580f4821a0
 `cargo check --offline --lib -j 1` exit 0，3 条既有 warning 未变；release e2e
 **14/14 PASS**（6 正例、8 负例）；9 处变异全部证红，按字节 + SHA-256 + CRLF
 复原后 7 条 control 全绿；tour 七连全 exit 0；conformance **85 = 79 Pass / 0 Fail /
-6 Blocked，exit 1**。实现提交见 RUNLOG 的 cron-59 做账行。
+6 Blocked，exit 1**。实现提交 **`cfcd41da813c8f21390bfbd93724e44553935193`**。
