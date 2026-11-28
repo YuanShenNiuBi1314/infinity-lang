@@ -122,13 +122,13 @@ F72 与既有卫生欠账未修。下一任务 = **F49**。
 
     replace("backlog",
         "- [ ] F48 **`g_host_mu` 非递归 ⇒ §11.1 的 host↔INFY 互递归到不了第 2 层，`R-0902` 在真程序里不可达**（F8 轮定位）：",
-        "- [x] F48 **修复 `g_host_mu` 非递归导致的 host↔INFY 同线程重入死锁**（F8 轮定位，cron-54 交付）：")
-    acceptance = """      **cron-54 验收**：选方案 (a)，每线程 TLS 锁深度作为 owner 标记；同线程重入只加逻辑层数，其他线程仍等待同一把平台锁。nesting/lock depth 均入 TLS，`InfyTry` 保存快照，正常返回与 `longjmp` 回滚都只在最外层解锁一次。删除 `infy_test_set_host_nesting`，真回调第 2 层返回 18009（峰值 2）、第 9 层报 `R-0902`（峰值 8）；panic 后两计数归 0，跨线程回调无重叠。rt **32387 → 32398 assertions / 0 failures**，IFBC **180/180 ×2** + `cmp` 相同。四处变异分别以重入超时、深度 7 断言红、跨线程重叠断言红、panic 回滚断言红被抓住，control exit 0 且生产源 SHA-256 不变。库测试 **654/0**、check **exit 0（缓存无输出）**、测试编译 **3 条既有 warning**、release exit 0；tour 七连全 0，C11 **12512**、产物 **205001**（镜像 203850）、build-id 与节点表未变；conformance **85 = 79/0/6，exit 1**。裁定 = 偏差 **D-66**；F72 仍未修。
+        "- [x] F48 **修复 `g_host_mu` 非递归导致的 host↔INFY 同线程重入死锁**（F8 轮定位，cron-54 实现，推送待补）：")
+    acceptance = """      **cron-54 验收**：选方案 (a)，每线程 TLS 锁深度作为 owner 标记；同线程重入只加逻辑层数，其他线程仍等待同一把平台锁。nesting/lock depth 均入 TLS，`InfyTry` 保存快照，正常返回与 `longjmp` 回滚都只在最外层解锁一次。删除 `infy_test_set_host_nesting`，真回调第 2 层返回 18009（峰值 2）、第 9 层报 `R-0902`（峰值 8）；panic 后两计数归 0，跨线程回调无重叠。rt **32387 → 32398 assertions / 0 failures**，IFBC **180/180 ×2** + `cmp` 相同。四处变异分别以重入超时、深度 7 断言红、跨线程重叠断言红、panic 回滚断言红被抓住，control exit 0 且生产源 SHA-256 不变。库测试 **654/0**、check **exit 0（缓存无输出）**、测试编译 **3 条既有 warning**、release exit 0；tour 七连全 0，C11 **12512**、产物 **205001**（镜像 203850）、build-id 与节点表未变；conformance **85 = 79/0/6，exit 1**。裁定 = 偏差 **D-66**；F72 仍未修。实现提交 `1e6962a`；17:30 唯一一次推送调用两次 HTTPS 传输均失败，独立 `gh api` 确认远端仍为 `936464a`、欠账 1，下一班先补推。
 """
     insert_before("backlog", "- [ ] F49 **", acceptance)
     replace("backlog",
         "> **cron-53 轮收尾（2026-11-28）：F47 勾 `[x]`，下一任务 = F48；F72 仍未修**。\n> F47 已实现 `E-1031` 的 `static mut` unsafe 边界并修复 sema 真实语句 unsafe 状态；`E-1032`/`E-1033`/`E-1034` 仍显式未实现。\n> 基线 **644 → 654 passed / 0 failed**（`borrow` 23→31、`sema` 51→53）、收尾 check **exit 0**、全量测试编译 **3 条既有 warning**、release **7/7 PASS**、五处变异证红并复原；conformance **85 = 79/0/6，exit 1**。\n> 实现提交 **`008e548`**。本轮不跳号；按顺序取 F48（host↔INFY 互递归锁），G9 与既有卫生欠账不在范围。",
-        "> **cron-54 轮收尾（@DATE@）：F48 勾 `[x]`，下一任务 = F49；F72 仍未修**。\n> F48 用每线程 TLS owner 标记允许 host 同线程互递归，其他线程仍串行；第 2 层真实返回、第 9 层报 `R-0902`，panic 回滚与跨线程串行均有锁点。\n> 基线与收尾均 **654 passed / 0 failed**、check **exit 0（缓存无输出）**、测试编译 **3 条既有 warning**；e2e PASS、四处变异证红且 control 全绿，rt **32398/0**；tour 七连全 0，产物 **205001**（镜像 203850），build-id 未变；conformance **85 = 79/0/6，exit 1**。\n> 本轮不跳号；按顺序取 F49（derive 生成节点 span 碰撞），G9 与既有卫生欠账不在范围。".replace("@DATE@", run_date))
+        "> **cron-54 轮收尾（@DATE@）：F48 勾 `[x]`，实现提交 `1e6962a`，推送未完成；下一班先补推再取 F49；F72 仍未修**。\n> F48 用每线程 TLS owner 标记允许 host 同线程互递归，其他线程仍串行；第 2 层真实返回、第 9 层报 `R-0902`，panic 回滚与跨线程串行均有锁点。\n> 基线与收尾均 **654 passed / 0 failed**、check **exit 0（缓存无输出）**、测试编译 **3 条既有 warning**；e2e PASS、四处变异证红且 control 全绿，rt **32398/0**；tour 七连全 0，产物 **205001**（镜像 203850），build-id 未变；conformance **85 = 79/0/6，exit 1**。\n> 本轮唯一一次推送调用在 17:30 执行，两次 HTTPS 传输均失败；独立 `gh api` 确认远端仍为 `936464a`，本笔交付欠账 1。下一班先补推，再按顺序取 F49；G9 与既有卫生欠账不在范围。".replace("@DATE@", run_date))
 
     d66 = """## D-66 §11.1 host↔INFY 互递归的锁所有权：F48 选方案 (a)，以每线程 TLS 锁深度识别 owner
 
@@ -166,7 +166,7 @@ control exit 0 且生产源字节不变。F72 与 `src/host.rs` 占位状态不�
               "开工与收尾 check **exit 0 / 3 warnings**、test **654 passed / 0 failed**；release **exit 0**；F48 e2e **PASS** = 真第 2 层返回 18009/峰值 2、真第 9 层 R-0902/峰值 8、panic 两计数归 0、跨线程无重叠且 worker 深度 1。"
               "四处变异分别因重入取锁 **20 s 超时**、上限 7 **exit 1**、跨线程锁跳过 **exit 1**、nesting 回滚删除 **exit 3** 而红；control **exit 0**，生产源 SHA-256 不变。"
               "rt **32398 assertions / 0 failures**（+11），IFBC **180/180 ×2** + cmp 相同，四份编译日志 0 字节；tour 七连全 **0**，C11 **12512**、产物 **205001**（镜像 203850 + blob 1087 + trailer 64）、build-id `d7c4408e…370015`、节点表 7/8/9/10/16/20；conformance **85 = 79 Pass / 0 Fail / 6 Blocked，exit 1**。 | "
-              "① 推送只调用一次 `scripts/push-branch.ps1 -Branch toolchain`，实际结果以 VERIFY 行和独立 `gh api` 回查为准，未预填；② 回查覆盖本笔交付树的 run：步 7 应 **654/0**、步 10 rt **32398/0**；③ 下一任务 **F49**，F72 与既有卫生欠账保留未修；④ 只实现方案 (a)，未把回调移到锁外。 |\n").replace("@NOW@", stamp)
+              "① 实现提交 **`1e6962a52f19a0b21ac4591e08f60c388f8bb262`**；17:30 唯一一次调用 `scripts/push-branch.ps1 -Branch toolchain`，两次 HTTPS 传输分别因 schannel 提前关闭与 TLS 握手失败而返回 128，VERIFY = 远端 `936464a` / 本地 `1e6962a` / 欠账 1；独立 `gh api` 复核远端仍为 `936464a0f61f989d34b868ab34bc2047b17cf069`，没有覆盖本笔树的 CI run。未改 git 配置、未强推、未碰 main，按协议不再重试；② 下一班先补推本笔与本轮做账提交，再回查覆盖实现提交 `1e6962a` 的 run（步 7 应 **654/0**、步 10 rt **32398/0**）；③ 补推完成后再取 **F49**，F72 与既有卫生欠账保留未修；④ 只实现方案 (a)，未把回调移到锁外。 |\n").replace("@NOW@", stamp)
     append("runlog", runlog, "| cron-54 |")
 
     replace("status", "开工与收尾 check exit 0 / 3 warnings、test", "开工与收尾 check exit 0（缓存无输出）、test")
