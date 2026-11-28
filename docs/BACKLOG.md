@@ -1682,7 +1682,7 @@
       字符串字面量各自能从 `ty_of` 读回**自己**的类型。
 
       **cron-55 验收**：`Span` 保留 `file/start/end` 诊断坐标并新增 `generation`；源码为 0，derive 展开按文件序集中分配稳定非零身份，`Program::ty_of` 与阶段 [8] 函数体配对均使用完整 Span。同一 HasField 派生体的整型/字符串字面量坐标相同但身份不同，分别读回 `IntLit`/`Str`；十种 derive 跨文件身份唯一且确定；codegen 对同坐标不同身份的两个 impl 方法配对各自函数体。release 展开两次各 423 字节且相同；三处变异均 exit 101 / 指定测试 FAILED，复原后两条 control exit 0。库测试 **654 → 656 passed / 0 failed**（`derive` 58→59、`codegen` 38→39、`sema` 53 不变），check exit 0 / 3 条既有 warning；tour 七连全 0，rt **32398/0**，IFBC **180/180 ×2**；conformance **85 = 79/0/6，exit 1**。F35 边界 check/build 仍 exit 2，端到端未解除；F72 未修。裁定 = **D-67**；实现提交 **`bc80fa52b31c80810bd488a2025831be8639510a`**。
-- [ ] F50 **`infy init <path>` 只取 basename，模块建在**当前目录**而它报的 module path 指向一个不存在的位置**（F9 轮实测）：
+- [x] F50 **`infy init <path>` 在请求的位置创建模块，并原样保留 module path**（F9 登记，cron-56 交付）：
       `./target/release/infy.exe init target/scratch/f9/disc3` 打出 `created disc3 (module path target/scratch/f9/disc3)`，
       而 `find target/scratch/f9/disc3` 报 `No such file or directory`，实际落在**仓库根**的 `disc3/`
       （`disc3/MODULE.infy.toml` + `disc3/cmd/disc3/main.infy`）；清单里 `path = "target/scratch/f9/disc3"`
@@ -1720,6 +1720,7 @@
       形状合并）实测让 **`parser`/`fmt`/`sema`/`cli` 四层同时红**，已复原。裁定 = 偏差 **D-52(a)(d)**；
       `derive` 那层的 `as u32` 保持不变，理由是可达性而不是等价（F35 仍挡着所有 derive）⇒ D-52(e) 加了措辞红线。
 
+      **cron-56 验收**：相对路径按 CWD、绝对路径直接解析，完整参数同时是创建目标与 `[module].path`；清单复用 TOML basic-string 编码器，Windows 反斜杠原样往返。临时父目录 init `parent/child` 后只出现 `parent`，真实 `<父>/<子>/MODULE.infy.toml` 与 `cmd/child/main.infy` 均存在，仓库根零新增，打印位置与清单 `path = "parent/child"` 一致；重复 init exit 4 且两文件字节不变，嵌套 check/build 均 0；Windows 绝对路径打印/TOML/check 均通过；缺参、空串、`.`、`..` 均 exit 1 且零新增，`std/example` exit 2 且零新增。库测试 **656 → 659 passed / 0 failed**（`cli` 64→67），check exit 0 / 3 条既有 warning；release build exit 0，e2e **12/12 PASS**；两处变异均 exit 101 / 指定测试 FAILED，按字节 + SHA-256 + CRLF 复原后两条 control exit 0。tour 七连全 0，C11 **12512**、产物 **205001**；C 四链全 0，rt **32398/0**，IFBC **180/180 ×2**；conformance **85 = 79 Pass / 0 Fail / 6 Blocked，exit 1**。裁定 = **D-68**；实现提交 **`d9a80b073a93eb5ba01e0aa07be6e6c8b73dd5a3`**。
 - [ ] F52 **同一份 `Type` 在阶段 [4] 被解析两遍，而 `const` 表按 item 顺序填充**（F11 轮实测，未改）：
       `sema.rs:607`（注册通道，产出的 `Ty` 进 `prog.structs` 并被阶段 [7] 的布局器消费）与 `sema.rs:923`
       （`check_item` 的字段校验）对同一份 `f.ty` 各调一次 `ty_from_ast`。两遍的代价有实测形状：
@@ -2428,6 +2429,12 @@
   在本轮调研中**没能定位到一手页面**（swift-guppy 两处 404、仓库搜索零命中）⇒ 不作为任何一条 G 的立论依据。
 
 ## 2. 当前指针
+
+> **cron-56 轮收尾（2026-11-28）：F50 勾 `[x]`，下一任务 F52；F72 仍未修**。
+> `infy init <path>` 保留完整路径：相对路径按 CWD 解析，绝对路径直接使用；磁盘位置、stdout 的 created 路径与清单 `[module].path` 指向同一目标，Windows 反斜杠经既有 TOML 编码器原样往返。
+> 基线 **656 → 659 passed / 0 failed**（`cli` 64→67）、check **exit 0 / 3 条既有 warning**；release e2e **12/12 PASS**、两处变异证红并复原、control 全绿；tour 七连全 0，rt **32398/0**，IFBC **180/180 ×2**；conformance **85 = 79/0/6，exit 1**。
+> 开工曾先误取 `prod-loop-99`，确认 RUNLOG 末行后立即释放，再取正确锁 `prod-loop-56`；没有删除他人锁。实现提交 **`d9a80b073a93eb5ba01e0aa07be6e6c8b73dd5a3`**。
+> 本轮不跳号；F51 已完成，下一任务为 F52。推送结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
 
 > **cron-55 轮收尾（2026-11-28）：F49 勾 `[x]`，下一任务 F50；F72 仍未修**。
 > F49 将诊断坐标与生成身份分离：源码 generation=0，derive 节点按文件序分配稳定非零身份，类型表与阶段 [8] 函数体配对均改用完整 Span；同一派生体的整型/字符串字面量各自读回类型，同坐标方法各自配对函数体。
