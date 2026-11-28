@@ -209,6 +209,7 @@ pub struct ImplInfo {
     pub trait_: Option<String>,
     pub self_ty: Ty,
     pub methods: Vec<String>,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -357,11 +358,6 @@ pub struct Checker<'a> {
     /// The unit whose `extern` block is being registered right now (§7.6.1: the `#[link]` attribute
     /// is on the block, so its declarations inherit it).
     cur_link_unit: Option<String>,
-    /// Spans whose failure to resolve a type has already been said out loud (§4.5 array lengths).
-    /// A struct's field types are resolved twice (registration + `check_item`), so without this the
-    /// same root cause prints twice — the dual resolution that also prints `E-0062` twice today
-    /// (BACKLOG F52).
-    unresolved_ty_spans: HashSet<(FileId, u32, u32)>,
     collecting: bool,
 }
 
@@ -372,8 +368,7 @@ impl<'a> Checker<'a> {
             scopes: vec![Vec::new()], ret_ty: Ty::Unit, in_chain: false, in_defer: false,
             chain_nodes: Vec::new(), cur_node: 0, cur_chain: None, closure_counter: 0, manifest_module: module.to_string(), in_unsafe: false,
             a_track_declared: false, b_track_versions: Vec::new(), link_unit_names: Vec::new(),
-            cur_link_unit: None,
-            unresolved_ty_spans: HashSet::new(), collecting: false,
+            cur_link_unit: None, collecting: false,
         }
     }
 
@@ -470,15 +465,9 @@ impl<'a> Checker<'a> {
                 match self.const_eval_usize(len) {
                     Some(n) => Ty::Array { inner: Box::new(elem), n },
                     None => {
-                        // `const_eval` already names the construct when §2.12 forbids it, and a field
-                        // type is resolved twice — so report this shape once (BACKLOG F52).
-                        let key = (len.span.file, len.span.start, len.span.end);
-                        if self.h.diags.len() == before && self.unresolved_ty_spans.insert(key) {
+                        if self.h.diags.len() == before {
                             self.emit("E-0131", len.span, "数组长度无法编译期求值", "此处的长度不是 §2.12 封闭集合可求值的常量", Some("§4.5：`[T; N]` 的 N 必须编译期常量（字面量 / `const` 读取 / 算术 / `as` / `std.math` 的 const fn）".into()), Some("写成字面量，或引用一个已声明且可 const-eval 的 `const`".into()));
                         }
-                        // The enclosing type is `Invalid` now and it is *explained*, in this pass and
-                        // in whichever pass reads the same field again.
-                        self.unresolved_ty_spans.insert((t.span.file, t.span.start, t.span.end));
                         Ty::Invalid
                     }
                 }
@@ -487,29 +476,79 @@ impl<'a> Checker<'a> {
             TypeKind::Tuple(v) if v.is_empty() => Ty::Unit,
             TypeKind::Tuple(v) => Ty::Tuple(v.iter().map(|t| self.ty_from_ast(t, generics)).collect()),
             TypeKind::FnPtr { params, ret } => Ty::Fn { params: params.iter().map(|t| self.ty_from_ast(t, generics)).collect(), ret: ret.as_ref().map(|r| Box::new(self.ty_from_ast(r, generics))) },
-            TypeKind::Dyn { path, .. } => {
-                let name = path.join("::");
-                if self.collecting {
-                    return Ty::Dyn(name);
-                }
-                let key = (t.span.file, t.span.start, t.span.end);
-                if self.unresolved_ty_spans.insert(key) {
-                    if let Some(tr) = self.prog.traits.iter().find(|tr| tr.name == name) {
-                        if !tr.object_safe {
-                            let method = tr.object_safe_method.as_deref().unwrap_or("未知方法");
-                            self.emit("E-0167", t.span, "trait 非对象安全", format!("dyn {name}::{method}"), Some("泛型方法、Self 返回类型或不可分发方法使 dyn 不可用（§4.14）".into()), Some("移除该方法或把 trait 拆开".into()));
-                        }
-                    } else {
-                        self.emit("E-0131", t.span, "类型无法解析", format!("dyn {name}"), Some(format!("`{name}` 不是已声明的 trait（§4.1/§4.14）")), None);
-                    }
-                }
-                match self.prog.traits.iter().find(|tr| tr.name == name) {
-                    Some(tr) if tr.object_safe => Ty::Dyn(name),
-                    _ => Ty::Invalid,
-                }
-            }
+            TypeKind::Dyn { path, .. } => self.dyn_ty(&path.join("::"), t.span),
             TypeKind::Never => Ty::Never,
             TypeKind::Invalid => Ty::Invalid,
+        }
+    }
+
+    fn dyn_ty(&mut self, name: &str, span: Span) -> Ty {
+        if self.collecting {
+            return Ty::Dyn(name.to_string());
+        }
+        if let Some(tr) = self.prog.traits.iter().find(|tr| tr.name == name) {
+            if !tr.object_safe {
+                let method = tr.object_safe_method.as_deref().unwrap_or("未知方法");
+                self.emit("E-0167", span, "trait 非对象安全", format!("dyn {name}::{method}"), Some("泛型方法、Self 返回类型或不可分发方法使 dyn 不可用（§4.14）".into()), Some("移除该方法或把 trait 拆开".into()));
+            }
+        } else {
+            self.emit("E-0131", span, "类型无法解析", format!("dyn {name}"), Some(format!("`{name}` 不是已声明的 trait（§4.1/§4.14）")), None);
+        }
+        match self.prog.traits.iter().find(|tr| tr.name == name) {
+            Some(tr) if tr.object_safe => Ty::Dyn(name.to_string()),
+            _ => Ty::Invalid,
+        }
+    }
+
+    fn validate_declared_dyn_types(&mut self, ast: &Type, ty: &Ty) -> Ty {
+        match &ast.kind {
+            TypeKind::Dyn { path, .. } => {
+                let _ = self.dyn_ty(&path.join("::"), ast.span);
+            }
+            TypeKind::Named { args, .. } => {
+                for arg in args {
+                    let _ = self.validate_declared_dyn_types(arg, &Ty::Invalid);
+                }
+            }
+            TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } | TypeKind::Slice { inner } | TypeKind::Array { inner, .. } => {
+                let _ = self.validate_declared_dyn_types(inner, &Ty::Invalid);
+            }
+            TypeKind::FnPtr { params, ret } => {
+                for param in params {
+                    let _ = self.validate_declared_dyn_types(param, &Ty::Invalid);
+                }
+                if let Some(ret) = ret {
+                    let _ = self.validate_declared_dyn_types(ret, &Ty::Invalid);
+                }
+            }
+            TypeKind::Tuple(items) => {
+                for item in items {
+                    let _ = self.validate_declared_dyn_types(item, &Ty::Invalid);
+                }
+            }
+            TypeKind::Prim(_) | TypeKind::Never | TypeKind::Invalid => {}
+        }
+        self.prune_invalid_dyn_types(ty)
+    }
+
+    fn prune_invalid_dyn_types(&self, ty: &Ty) -> Ty {
+        match ty {
+            Ty::Dyn(name) => match self.prog.traits.iter().find(|tr| tr.name == *name) {
+                Some(tr) if tr.object_safe => ty.clone(),
+                _ => Ty::Invalid,
+            },
+            Ty::Ref { inner, mutable, lifetime } => Ty::Ref { inner: Box::new(self.prune_invalid_dyn_types(inner)), mutable: *mutable, lifetime: lifetime.clone() },
+            Ty::Ptr { inner, mutable } => Ty::Ptr { inner: Box::new(self.prune_invalid_dyn_types(inner)), mutable: *mutable },
+            Ty::Array { inner, n } => Ty::Array { inner: Box::new(self.prune_invalid_dyn_types(inner)), n: *n },
+            Ty::Slice { inner } => Ty::Slice { inner: Box::new(self.prune_invalid_dyn_types(inner)) },
+            Ty::Boxed { inner } => Ty::Boxed { inner: Box::new(self.prune_invalid_dyn_types(inner)) },
+            Ty::Rc { inner, atomic } => Ty::Rc { inner: Box::new(self.prune_invalid_dyn_types(inner)), atomic: *atomic },
+            Ty::Vec { inner } => Ty::Vec { inner: Box::new(self.prune_invalid_dyn_types(inner)) },
+            Ty::Option { inner } => Ty::Option { inner: Box::new(self.prune_invalid_dyn_types(inner)) },
+            Ty::Result { ok, err } => Ty::Result { ok: Box::new(self.prune_invalid_dyn_types(ok)), err: Box::new(self.prune_invalid_dyn_types(err)) },
+            Ty::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.prune_invalid_dyn_types(item)).collect()),
+            Ty::Fn { params, ret } => Ty::Fn { params: params.iter().map(|param| self.prune_invalid_dyn_types(param)).collect(), ret: ret.as_ref().map(|r| Box::new(self.prune_invalid_dyn_types(r))) },
+            other => other.clone(),
         }
     }
 
@@ -550,18 +589,32 @@ impl<'a> Checker<'a> {
                 let b = self.const_eval(rhs)?;
                 self.const_binop(*op, a, b, e.span)
             }
-            ExprKind::Ident(name) => {
-                if let Some(c) = self.prog.consts.iter().find(|c| c.name == *name) {
-                    return c.value;
-                }
-                None
-            }
+            ExprKind::Ident(name) => self.const_value(name, None),
             ExprKind::Path(p) => {
                 let last = p.last().cloned().unwrap_or_default();
-                self.prog.consts.iter().find(|c| c.name == last).and_then(|c| c.value)
+                let owner = if p.len() > 1 { Some(p[..p.len() - 1].join("::")) } else { None };
+                self.const_value(&last, owner.as_deref())
             }
             _ => None,
         }
+    }
+
+    fn const_index(&self, name: &str, owner: Option<&str>) -> Option<usize> {
+        if let Some(owner) = owner {
+            let owner = owner.replace("::", "/");
+            let suffix = format!("/{owner}");
+            let mut matches = self.prog.consts.iter().enumerate().filter(|(_, c)| {
+                c.name == name && (c.package == owner || c.package.ends_with(&suffix))
+            });
+            let first = matches.next()?.0;
+            if matches.next().is_some() { None } else { Some(first) }
+        } else {
+            self.prog.consts.iter().position(|c| c.name == name && c.package == self.package)
+        }
+    }
+
+    fn const_value(&self, name: &str, owner: Option<&str>) -> Option<ConstValue> {
+        self.prog.consts.get(self.const_index(name, owner)?)?.value
     }
 
     fn const_binop(&mut self, op: crate::token::Punct, a: ConstValue, b: ConstValue, span: Span) -> Option<ConstValue> {
@@ -658,11 +711,83 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+        }
+        for (file, package, pf) in files {
+            self.file = *file;
+            self.package = package.clone();
+            for it in &pf.items {
+                if matches!(it.kind, ItemKind::Const { .. }) {
+                    self.declare_const(it, package);
+                }
+            }
+        }
+        self.evaluate_consts(files);
+        for (file, package, pf) in files {
+            self.file = *file;
+            self.package = package.clone();
+            for it in &pf.items {
+                if let ItemKind::Const { name, ty, init, .. } = &it.kind {
+                    let t = match ty {
+                        Some(t) => self.ty_from_ast(t, &BTreeSet::new()),
+                        None => Ty::Invalid,
+                    };
+                    if let Some(e) = init {
+                        self.check_int_in_ctx(e, &Ty::IntLit, &t, name.as_str());
+                    }
+                    if let Some(c) = self.prog.consts.iter_mut().find(|c| c.file == *file && c.span == it.span) {
+                        c.ty = t;
+                    }
+                }
+            }
+        }
+        for (file, package, pf) in files {
+            self.file = *file;
+            self.package = package.clone();
             for it in &pf.items {
                 self.collect_item(it, package);
             }
         }
         self.collecting = false;
+    }
+
+    fn declare_const(&mut self, it: &Item, package: &str) {
+        let ItemKind::Const { name, .. } = &it.kind else { return };
+        let idx = self.prog.consts.len();
+        self.prog.consts.push(ConstInfo { name: name.clone(), package: package.to_string(), ty: Ty::Invalid, value: None, file: it.span.file, span: it.span, is_mut: false });
+        self.prog.by_path.insert((package.to_string(), name.clone()), ResolvedItem::Const(idx));
+    }
+
+    fn evaluate_consts(&mut self, files: &[(FileId, String, ParsedFile)]) {
+        let mut pending: Vec<(usize, &Expr)> = files.iter().flat_map(|(_, _, pf)| &pf.items).filter_map(|it| match &it.kind {
+            ItemKind::Const { init: Some(init), .. } => Some((it.span, init)),
+            _ => None,
+        }).map(|(span, init)| {
+            let idx = self.prog.consts.iter().position(|c| c.span == span).expect("declared const");
+            (idx, init)
+        }).collect();
+        loop {
+            let mut waiting = Vec::new();
+            let mut progress = false;
+            for (idx, init) in pending {
+                self.package = self.prog.consts[idx].package.clone();
+                self.file = self.prog.consts[idx].file;
+                let before = self.h.diags.len();
+                if let Some(value) = self.const_eval(init) {
+                    self.prog.consts[idx].value = Some(value);
+                    progress = true;
+                } else if self.h.diags.len() == before {
+                    waiting.push((idx, init));
+                }
+            }
+            pending = waiting;
+            if pending.is_empty() || !progress {
+                for (idx, _) in pending {
+                    let name = self.prog.consts[idx].name.clone();
+                    self.emit("E-0060", self.prog.consts[idx].span, "编译期求值遇到禁止构造", name, Some("const 初始值必须是编译期可求值的封闭构造（§2.12）".into()), None);
+                }
+                break;
+            }
+        }
     }
 
     fn collect_item(&mut self, it: &Item, package: &str) {
@@ -745,26 +870,7 @@ impl<'a> Checker<'a> {
                     self.emit("E-0167", span, "trait 非对象安全", name, Some("泛型方法、Self 返回类型或不可分发方法使 dyn 不可用（§4.14）".into()), None);
                 }
             }
-            ItemKind::Const { name, ty, init, .. } => {
-                let generics = BTreeSet::new();
-                let t = match ty {
-                    Some(t) => self.ty_from_ast(t, &generics),
-                    None => Ty::Invalid,
-                };
-                // §2.12 evaluates a `const` initializer instead of `check_expr`, so §2.8's range rule
-                // has to be applied here or the value ships unchecked (F13: `const K: u8 = -1;` used
-                // to be green at [4] and stay green through the artifact).
-                if let Some(e) = init {
-                    self.check_int_in_ctx(e, &Ty::IntLit, &t, name.as_str());
-                }
-                let value = init.as_ref().and_then(|e| self.const_eval(e));
-                if init.is_some() && value.is_none() && !matches!(init.as_ref().map(|e| &e.kind), Some(ExprKind::StructLit { .. } | ExprKind::Path(_) | ExprKind::Lit(_) | ExprKind::Call { .. })) {
-                    self.emit("E-0060", span, "编译期求值遇到禁止构造", name, Some("const 初始值必须是编译期可求值的封闭构造（§2.12）".into()), None);
-                }
-                let idx = self.prog.consts.len();
-                self.prog.consts.push(ConstInfo { name: name.clone(), package: package.to_string(), ty: t, value, file: span.file, span, is_mut: false });
-                self.prog.by_path.insert((package.to_string(), name.clone()), ResolvedItem::Const(idx));
-            }
+            ItemKind::Const { .. } => {}
             ItemKind::Static { name, ty, init, is_mut, .. } => {
                 let generics = BTreeSet::new();
                 let t = match ty { Some(t) => self.ty_from_ast(t, &generics), None => Ty::Invalid };
@@ -795,12 +901,18 @@ impl<'a> Checker<'a> {
                 let st = self.ty_from_ast(self_ty, &generics);
                 let ty_name = type_base_name(&st);
                 for m in items {
-                    if let ItemKind::Fn { sig, body } = &m.kind {
-                        let _ = self.register_fn_for_impl(sig, trait_.as_ref().and_then(|p| p.last().cloned()).unwrap_or_default(), &st, matches!(body, Body::Foreign), m, package, m.span);
+                    match &m.kind {
+                        ItemKind::Fn { sig, body } => {
+                            let _ = self.register_fn_for_impl(sig, trait_.as_ref().and_then(|p| p.last().cloned()).unwrap_or_default(), &st, false, matches!(body, Body::Foreign), m, package, m.span);
+                        }
+                        ItemKind::Event { sig, body } => {
+                            let _ = self.register_fn_for_impl(sig, trait_.as_ref().and_then(|p| p.last().cloned()).unwrap_or_default(), &st, true, matches!(body, Body::Foreign), m, package, m.span);
+                        }
+                        _ => {}
                     }
                 }
                 let idx = self.prog.impls.len();
-                self.prog.impls.push(ImplInfo { trait_: trait_.as_ref().and_then(|p| p.last().cloned()), self_ty: st, methods: items.iter().map(|i| i.name().to_string()).collect() });
+                self.prog.impls.push(ImplInfo { trait_: trait_.as_ref().and_then(|p| p.last().cloned()), self_ty: st, methods: items.iter().map(|i| i.name().to_string()).collect(), span });
                 if let Some(tr) = trait_.as_ref().and_then(|p| p.last()) {
                     for m in items {
                         self.prog.struct_of_trait_method.insert((format!("{tr}::{ty_name}"), m.name().to_string()), self.prog.fns.len().saturating_sub(1));
@@ -889,7 +1001,7 @@ impl<'a> Checker<'a> {
         idx
     }
 
-    fn register_fn_for_impl(&mut self, sig: &FnSig, trait_name: String, self_ty: &Ty, is_foreign: bool, it: &Item, package: &str, span: Span) -> usize {
+    fn register_fn_for_impl(&mut self, sig: &FnSig, trait_name: String, self_ty: &Ty, is_event: bool, is_foreign: bool, it: &Item, package: &str, span: Span) -> usize {
         let mut generics: BTreeSet<String> = BTreeSet::new();
         for g in &sig.generics {
             if !g.is_lifetime {
@@ -898,15 +1010,7 @@ impl<'a> Checker<'a> {
         }
         let mut params: Vec<(String, Ty)> = Vec::new();
         for p in &sig.params {
-            let mut pt = self.ty_from_ast(&p.ty, &generics);
-            // The receiver's `Self` resolves to the impl's type.
-            if p.name == "self" {
-                pt = match pt {
-                    Ty::Ref { inner, mutable, lifetime } if matches!(*inner, Ty::Named(ref n) if n == "Self" || n == "self") => Ty::Ref { inner: Box::new(self_ty.clone()), mutable, lifetime },
-                    Ty::Named(n) if n == "Self" || n == "self" => self_ty.clone(),
-                    other => other,
-                };
-            }
+            let pt = substitute_self(&self.ty_from_ast(&p.ty, &generics), self_ty);
             params.push((p.name.clone(), pt));
         }
         let ret = match &sig.ret {
@@ -922,7 +1026,7 @@ impl<'a> Checker<'a> {
         let name = if trait_name.is_empty() { sig.name.clone() } else { format!("{trait_name}::{}", sig.name) };
         self.prog.fns.push(FnInfo {
             name, package: package.to_string(), module: self.manifest_module.clone(), vis: it.vis.clone(),
-            params, ret, is_event: false, is_unsafe: sig.is_unsafe, is_foreign, file: span.file, span,
+            params, ret, is_event, is_unsafe: sig.is_unsafe, is_foreign, file: span.file, span,
             self_ty: Some(self_ty.clone()), test_kind: None, must_use: returns_fallible(&sig.ret), export_symbol: None,
             link_unit: None,
         });
@@ -1000,14 +1104,17 @@ impl<'a> Checker<'a> {
                 self.check_body(sig, body, it);
             }
             ItemKind::Struct { name, fields, .. } => {
-                let generics = BTreeSet::new();
+                let struct_idx = self.prog.structs.iter().position(|s| s.span == it.span);
                 let mut seen: HashSet<String> = HashSet::new();
-                for f in fields {
-                    let t = self.ty_from_ast(&f.ty, &generics);
-                    // Resolution reports its own reason where it can (an unevaluable array length);
-                    // "already explained" is a span, not a delta on the count, because a field type is
-                    // resolved in two passes (BACKLOG F52).
-                    if t == Ty::Invalid && !self.unresolved_ty_spans.contains(&(f.ty.span.file, f.ty.span.start, f.ty.span.end)) {
+                for (i, f) in fields.iter().enumerate() {
+                    let registered = struct_idx.and_then(|idx| self.prog.structs[idx].fields.get(i)).map(|(_, t, _)| t.clone()).unwrap_or(Ty::Invalid);
+                    let t = self.validate_declared_dyn_types(&f.ty, &registered);
+                    if let Some(idx) = struct_idx {
+                        if let Some((_, registered, _)) = self.prog.structs[idx].fields.get_mut(i) {
+                            *registered = t.clone();
+                        }
+                    }
+                    if t == Ty::Invalid && !type_has_inline_resolution_diagnostic(&f.ty) {
                         self.emit("E-0131", f.span, "类型无法解析", &f.name, Some(format!("字段 `{}` 的类型 `{name}` 未知", f.name)), None);
                     }
                     if !seen.insert(f.name.clone()) {
@@ -1019,15 +1126,14 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            ItemKind::Const { name, init, .. } => {
-                if let Some(e) = init {
-                    let _v = self.const_eval(e);
-                    let _ = name;
-                }
-            }
+            ItemKind::Const { .. } => {}
             ItemKind::Impl { self_ty, items, .. } => {
-                let generics = BTreeSet::new();
-                let concrete = self.ty_from_ast(self_ty, &generics);
+                let impl_idx = self.prog.impls.iter().position(|im| im.span == it.span);
+                let registered = impl_idx.map(|idx| self.prog.impls[idx].self_ty.clone()).unwrap_or(Ty::Invalid);
+                let concrete = self.validate_declared_dyn_types(self_ty, &registered);
+                if let Some(idx) = impl_idx {
+                    self.prog.impls[idx].self_ty = concrete.clone();
+                }
                 let saved = std::mem::replace(&mut self.self_ty, Some(concrete));
                 for m in items {
                     self.check_item(m);
@@ -1061,30 +1167,19 @@ impl<'a> Checker<'a> {
     }
 
     fn check_body(&mut self, sig: &FnSig, body: &Body, it: &Item) {
-        let mut generics: BTreeSet<String> = BTreeSet::new();
-        for g in &sig.generics {
-            if !g.is_lifetime {
-                generics.insert(g.name.clone());
-            }
+        let fn_idx = self.prog.fns.iter().position(|f| f.file == it.span.file && f.span == it.span).expect("registered function");
+        let mut f = self.prog.fns[fn_idx].clone();
+        if let Some(ret) = &sig.ret {
+            f.ret = self.validate_declared_dyn_types(ret, &f.ret);
         }
-        self.ret_ty = match &sig.ret {
-            Some(t) => {
-                let ty = self.ty_from_ast(t, &generics);
-                match &self.self_ty {
-                    Some(self_ty) => substitute_self(&ty, self_ty),
-                    None => ty,
-                }
-            }
-            None => Ty::Unit,
-        };
+        for (param, (_, ty)) in sig.params.iter().zip(&mut f.params) {
+            *ty = self.validate_declared_dyn_types(&param.ty, ty);
+        }
+        self.prog.fns[fn_idx] = f.clone();
+        self.ret_ty = f.ret.clone();
         self.push_scope();
-        for p in &sig.params {
-            let ty = self.ty_from_ast(&p.ty, &generics);
-            let pt = match &self.self_ty {
-                Some(self_ty) => substitute_self(&ty, self_ty),
-                None => ty,
-            };
-            self.declare(&p.name, pt, p.mutable);
+        for (param, (_, ty)) in sig.params.iter().zip(&f.params) {
+            self.declare(&param.name, ty.clone(), param.mutable);
         }
         match body {
             Body::Block(b) => self.check_block(b),
@@ -1669,8 +1764,8 @@ impl<'a> Checker<'a> {
                     self.emit("E-0101", e.span, "未声明的标识符 `self`", name, Some("§4.1：self 只在接收者参数的作用域内有效；P5 禁止隐式声明".into()), None);
                     return Ty::Invalid;
                 }
-                if let Some(c) = self.prog.consts.iter().find(|c| c.name == *name) {
-                    return c.ty.clone();
+                if let Some(idx) = self.const_index(name, None) {
+                    return self.prog.consts[idx].ty.clone();
                 }
                 if let Some(s) = self.prog.statics.iter().find(|s| s.name == *name) {
                     return s.ty.clone();
@@ -2458,8 +2553,8 @@ impl<'a> Checker<'a> {
         if let Some(f) = self.prog.fns.iter().find(|f| f.name == format!("{owner}::{last}") || (f.name == last && base_of(&f.self_ty.clone().unwrap_or(Ty::Invalid)) == owner)) {
             return Ty::Fn { params: f.params.iter().map(|(_, t)| t.clone()).collect(), ret: Some(Box::new(f.ret.clone())) };
         }
-        if let Some(c) = self.prog.consts.iter().find(|c| c.name == last) {
-            return c.ty.clone();
+        if let Some(idx) = self.const_index(&last, Some(&owner)) {
+            return self.prog.consts[idx].ty.clone();
         }
         if self.prog.struct_by_name(&owner).is_some() || self.prog.enum_by_name(&owner).is_some() {
             return Ty::Named(owner);
@@ -2808,6 +2903,17 @@ fn type_base_name(t: &Ty) -> String {
     }
 }
 
+fn type_has_inline_resolution_diagnostic(t: &Type) -> bool {
+    match &t.kind {
+        TypeKind::Array { .. } | TypeKind::Dyn { .. } => true,
+        TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } | TypeKind::Slice { inner } => type_has_inline_resolution_diagnostic(inner),
+        TypeKind::FnPtr { params, ret } => params.iter().any(type_has_inline_resolution_diagnostic) || ret.as_ref().map(|r| type_has_inline_resolution_diagnostic(r)).unwrap_or(false),
+        TypeKind::Tuple(v) => v.iter().any(type_has_inline_resolution_diagnostic),
+        TypeKind::Named { args, .. } => args.iter().any(type_has_inline_resolution_diagnostic),
+        _ => false,
+    }
+}
+
 fn is_self_type(t: &Type) -> bool {
     matches!(&t.kind, TypeKind::Named { path, .. } if path.len() == 1 && path[0] == "Self")
 }
@@ -3142,6 +3248,21 @@ mod tests {
         diags(src).into_iter().map(|(c, _)| c).collect()
     }
 
+    fn multi_diags(entries: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut sources = Sources::default();
+        let mut owned = Vec::new();
+        for (path, src) in entries {
+            let f = sources.add((*path).to_string(), format!("package {path}\n\n{src}\n"));
+            let mut h = Handler::default();
+            let lexed = lexer::lex_file(&sources, f, &mut h);
+            let pf = parser::parse(&sources, f, &lexed, &mut h);
+            owned.push((f, format!("t/{path}"), pf));
+        }
+        let mut h = Handler::default();
+        check_files(&sources, &mut h, "t/a", &owned, false, vec![], vec![]);
+        h.diags.iter().map(|d| (d.code.clone(), d.title.clone())).collect()
+    }
+
     /// The "legal program" half of a pair: a source that must produce no *error*.
     fn clean(src: &str) {
         let c = errors(src);
@@ -3379,20 +3500,68 @@ mod tests {
         assert_eq!(field_ty("const N: u32 = 4;\nstruct S { pub a: [u32; N] }"), "[u32; 4]");
         assert_eq!(field_ty("struct S { pub a: [u32; 2 + 3] }"), "[u32; 5]");
         assert_eq!(field_ty("struct S { pub a: [u32; 0] }"), "[u32; 0]", "a written `0` is a real length");
-        // The remaining half of this shape is order: the `const` table is filled in item order, so a
-        // length that reads a `const` declared later is refused now instead of sizing the record at
-        // zero elements (BACKLOG F52).
-        assert_eq!(errors("struct S { pub a: [u32; N] }\nconst N: u32 = 4;"), vec!["E-0131".to_string()]);
+        clean("struct S { pub a: [u32; N] }\nconst N: u32 = 4;");
+        assert_eq!(field_ty("struct S { pub a: [u32; N] }\nconst N: u32 = 4;"), "[u32; 4]");
+        clean("struct S { pub a: [u32; B] }\nconst A: u32 = 4;\nconst B: u32 = A + 2;");
+        assert_eq!(field_ty("struct S { pub a: [u32; B] }\nconst A: u32 = 4;\nconst B: u32 = A + 2;"), "[u32; 6]");
     }
 
     /// §4.5: a length that is not in §2.12's closed set must be said out loud, once, and must not
     /// leave an `[T; 0]` behind for stage [7].
     #[test]
     fn an_unevaluable_array_length_is_e0131() {
-        assert_eq!(errors("struct S { pub a: [u32; NOPE] }"), vec!["E-0131".to_string()], "a struct's field type is resolved twice, so one report is the assertion");
+        assert_eq!(errors("struct S { pub a: [u32; NOPE] }"), vec!["E-0131".to_string()], "the field type is parsed once, so one report is the assertion");
         assert_eq!(field_ty("struct S { pub a: [u32; NOPE] }"), "<invalid>");
+        assert_eq!(errors("struct S { pub a: [u32; 1 / 0] }"), vec!["E-0062".to_string()], "the field type is parsed once, so the root cause is reported once");
+        assert_eq!(errors("const N: u32 = 1 / 0;"), vec!["E-0062".to_string()]);
+        assert_eq!(errors("const A: u32 = B;\nconst B: u32 = A;"), vec!["E-0060".to_string(), "E-0060".to_string()]);
+        assert_eq!(errors("const A: u32 = p::B;\nconst B: u32 = p::A;"), vec!["E-0060".to_string(), "E-0060".to_string()]);
         assert_eq!(errors("fn f() { let a: [u32; NOPE]; }"), vec!["E-0131".to_string()]);
         assert_eq!(diags("fn f() { let a: [u32; NOPE]; }")[0].1, "数组长度无法编译期求值", "the binding fallback names neither annotation nor initializer — that is not this shape");
+    }
+
+    #[test]
+    fn declaration_signatures_reuse_their_resolved_array_types() {
+        assert_eq!(errors("fn f(a: [u32; NOPE]) {}"), vec!["E-0131"]);
+        assert_eq!(errors("struct S {}\nimpl S { fn f(&self, a: [u32; NOPE]) {} }"), vec!["E-0131"]);
+        assert_eq!(errors("fn f(a: [u32; 1 / 0]) {}"), vec!["E-0062"]);
+        assert_eq!(errors("struct S {}\nimpl S { fn f(&self, a: [u32; 1 / 0]) {} }"), vec!["E-0062"]);
+        assert_eq!(errors("impl [u32; NOPE] {}"), vec!["E-0131"]);
+        assert_eq!(errors("impl [u32; 1 / 0] {}"), vec!["E-0062"]);
+    }
+
+    #[test]
+    fn impl_events_are_registered_before_their_bodies_are_checked() {
+        clean("struct S {}\nimpl S { event E() {} }");
+    }
+
+    #[test]
+    fn const_eval_does_not_borrow_a_same_named_const_from_another_package() {
+        let d = multi_diags(&[("a", "const N: u32 = 4;"), ("b", "struct S { pub a: [u32; N] }")]);
+        assert_eq!(d.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), vec!["E-0131"], "{d:?}");
+        let d = multi_diags(&[
+            ("a", "const N: u8 = 1;"),
+            ("c", "const N: u32 = 4;"),
+            ("b", "const N: u32 = 7; fn f() -> u32 { N } fn g() -> u32 { c::N }"),
+        ]);
+        assert!(d.iter().all(|(c, _)| !c.starts_with('E')), "{d:?}");
+        let d = multi_diags(&[("a", "const N: u32 = 4; struct A { pub a: [u32; N] }"), ("b", "const N: u32 = 7; struct B { pub a: [u32; N] }")]);
+        assert!(d.iter().all(|(c, _)| !c.starts_with('E')), "{d:?}");
+        clean("const B: u32 = 4;\nstruct S { pub a: [u32; p::B] }");
+        let d = multi_diags(&[
+            ("a/b", "const N: u32 = 4;"),
+            ("c", "struct S { pub a: [u32; a::b::N], pub b: [u32; t::a::b::N] }"),
+        ]);
+        assert!(d.iter().all(|(c, _)| !c.starts_with('E')), "{d:?}");
+    }
+
+    #[test]
+    fn declaration_dyn_fields_are_validated_after_all_traits_are_registered() {
+        assert_eq!(errors("struct S { pub x: dyn Nope }"), vec!["E-0131"]);
+        assert_eq!(field_ty("struct S { pub x: dyn Nope }"), "<invalid>");
+        assert_eq!(errors("trait Generic { fn make<T>(&self) -> u32; }\nstruct S { pub x: dyn Generic }"), vec!["E-0167"]);
+        assert_eq!(field_ty("trait Generic { fn make<T>(&self) -> u32; }\nstruct S { pub x: dyn Generic }"), "<invalid>");
+        clean("trait Shape { fn area(&self) -> f32; }\nstruct S { pub x: dyn Shape }");
     }
 
     /// The F10 family in the length slot: a value wider than a length was folded to its low half

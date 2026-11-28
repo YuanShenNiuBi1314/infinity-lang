@@ -2646,32 +2646,29 @@ impl<'a> Cg<'a> {
         }
     }
 
+    fn const_item(&self, name: &str, owner: Option<&str>) -> Option<crate::hir::HirConst> {
+        let mut matches = self.hir.items.iter().filter_map(|item| match item {
+            HirItem::Const(c) if c.name == name => match owner {
+                None => (c.package == self.cur_package).then_some(c),
+                Some(owner) => {
+                    let owner = owner.replace("::", "/");
+                    let suffix = format!("/{owner}");
+                    (c.package == owner || c.package.ends_with(&suffix)).then_some(c)
+                }
+            },
+            _ => None,
+        });
+        let first = matches.next()?.clone();
+        if matches.next().is_some() { None } else { Some(first) }
+    }
+
     fn ident(&mut self, n: &str, e: &Expr) -> Result<Val, CgError> {
         if let Some(b) = self.lookup(n) {
             return Ok(Val::of(b.ty.clone(), b.cvar.clone()));
         }
-        // A package-level `const`/`static` is a named C object (§2: `infy_<package>_<item>`).
-        if let Some((idx, is_static)) = self
-            .prog
-            .consts
-            .iter()
-            .position(|c| c.name == n)
-            .map(|i| (i, false))
-            .or_else(|| self.prog.statics.iter().position(|c| c.name == n).map(|i| (i, true)))
-        {
-            let _ = idx;
-            let item = self.hir.items.iter().enumerate().find_map(|(i, it)| match it {
-                HirItem::Const(c) if c.name == n && (c.is_static == is_static) => Some(i),
-                _ => None,
-            });
-            if let Some(i) = item {
-                let (ty, sym) = match &self.hir.items[i] {
-                    HirItem::Const(c) => (c.ty.clone(), c.symbol.clone()),
-                    _ => return Err(CgError::new("§4.5", "codegen: 内部错误")),
-                };
-                let _ = e;
-                return Ok(Val::of(ty, sym));
-            }
+        if let Some(item) = self.const_item(n, None) {
+            let _ = e;
+            return Ok(Val::of(item.ty, item.symbol));
         }
         match n {
             "true" => return Ok(Val::of(Ty::Bool, "1".to_string())),
@@ -2736,10 +2733,7 @@ impl<'a> Cg<'a> {
                 format!("codegen: 函数 `{}` 作为值使用需要函数指针，未实现（§4.1 只允许非捕获函数）", segs.join("::")),
             ));
         }
-        if let Some(it) = self.hir.items.iter().find_map(|it| match it {
-            HirItem::Const(c) if c.name == last => Some(c.clone()),
-            _ => None,
-        }) {
+        if let Some(it) = self.const_item(&last, Some(&segs[..segs.len() - 1].join("::"))) {
             return Ok(Val::of(it.ty, it.symbol));
         }
         let _ = want;
@@ -4270,13 +4264,22 @@ mod tests {
     }
 
     fn emit_with(src: &str, cfg: Config) -> Result<String, Vec<String>> {
+        emit_files(&[("p", src)], cfg)
+    }
+
+    fn emit_files(entries: &[(&str, &str)], cfg: Config) -> Result<String, Vec<String>> {
         let mut sources = Sources::default();
-        let f = sources.add("p/mod.infy".to_string(), format!("package p\n\n{src}\n"));
+        let mut files = Vec::new();
+        for (package, src) in entries {
+            let f = sources.add(format!("{package}/mod.infy"), format!("package {package}\n\n{src}\n"));
+            let mut h = Handler::default();
+            let lexed = lexer::lex_file(&sources, f, &mut h);
+            let pf = parser::parse(&sources, f, &lexed, &mut h);
+            files.push((f, (*package).to_string(), pf));
+        }
         let mut h = Handler::default();
-        let lexed = lexer::lex_file(&sources, f, &mut h);
-        let pf = parser::parse(&sources, f, &lexed, &mut h);
-        let files = vec![(f, "p".to_string(), pf)];
-        let prog = sema::check_files(&sources, &mut h, "t/p", &files, false, vec![], vec![]);
+        let root = format!("t/{}", entries[0].0);
+        let prog = sema::check_files(&sources, &mut h, &root, &files, false, vec![], vec![]);
         let blocked: Vec<String> = h
             .diags
             .iter()
@@ -4291,6 +4294,23 @@ mod tests {
             return Err(hc.errors.iter().map(|e| format!("hir: {}", e.message())).collect());
         }
         emit(&prog, &hc, &files, &sources, &cfg).map_err(|es| es.iter().map(|e| e.render()).collect())
+    }
+
+    #[test]
+    fn cross_package_const_references_use_the_checked_package_symbol() {
+        let text = emit_files(&[
+            ("a", "const N: u32 = 4;"),
+            ("b", "const N: u32 = 7;\nfn local() -> u32 { N }\nfn remote() -> u32 { a::N }"),
+        ], Config::default()).expect("cross-package constants must emit");
+        for (name, symbol) in [
+            ("local", "infy_b_N"),
+            ("remote", "infy_a_N"),
+        ] {
+            let start = text.find(&format!("{name}(void) {{")).unwrap_or_else(|| panic!("missing {name}:\n{text}"));
+            let body = &text[start..];
+            let body = &body[..body.find("\n}").expect("function end")];
+            assert!(body.contains(symbol), "{name} must reference {symbol}:\n{body}");
+        }
     }
 
     /// The whole §14 tour through the real CLI pipeline (stages [1]-[5]), so the golden numbers are
