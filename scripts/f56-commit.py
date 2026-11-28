@@ -77,8 +77,13 @@ def main():
                 ("F56 待做账", "F56 勾 `[x]`"),
                 (PLACEHOLDER, f"实现提交 **`{sha}`**"),
             ],
-            "docs/status.md": [(PLACEHOLDER, f"实现提交 **`{sha}`**")],
-            "docs/RUNLOG.md": [(PLACEHOLDER, f"实现提交 **`{sha}`**")],
+            "docs/status.md": [
+                ("偏差 **D-55** 的 F56 欠账关闭，F61 的精确模式不匹配边界不变。",
+                 f"偏差 **D-55** 的 F56 欠账关闭，F61 的精确模式不匹配边界不变。实现提交 **`{sha}`**。"),
+            ],
+            "docs/RUNLOG.md": [
+                ("实现提交见紧随其后的 cron-60 做账行", f"实现提交 **`{sha}`**"),
+            ],
         }
         for name, pairs in replacements.items():
             path = ROOT / name
