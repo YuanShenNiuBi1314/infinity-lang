@@ -1648,7 +1648,7 @@
       （责任声明），规范给的是两个格子。
       **cron-53 验收**：`E-1030`/`E-0721`/`E-1031` 已实现；`E-1032`/`E-1033`/`E-1034` 显式未实现。`E-1031` 覆盖全局读、写、借用、显式 move、static 初值与复杂 place 索引读；局部遮蔽不误报，unsafe 内放行且退出恢复，并与 `E-0121` 独立。sema 的真实 `StmtKind::Unsafe` 已保存/恢复 `in_unsafe`。release **7/7 PASS**，`[lints] E-1031="allow"` 仍报 `E-0093 + E-1031`，lenient 仍报 `E-1031`；五处变异各 **exit 101 / 指定测试 FAILED**，复原后 control **exit 0**。库测试 **644 → 654 passed / 0 failed**（`borrow` 23→31、`sema` 51→53），收尾 check **exit 0（缓存无输出）**、全量测试编译仍输出 **3 条既有 warning**；§12 新增 0008/0009，0006 原期望不变，conformance **85 = 79 Pass / 0 Fail / 6 Blocked，exit 1**。实现提交 **`008e548`**；F72 仍未修。
 
-- [ ] F48 **`g_host_mu` 非递归 ⇒ §11.1 的 host↔INFY 互递归到不了第 2 层，`R-0902` 在真程序里不可达**（F8 轮定位）：
+- [x] F48 **修复 `g_host_mu` 非递归导致的 host↔INFY 同线程重入死锁**（F8 轮定位，cron-54 交付）：
       `infy_host_call_event` 把 `g_host_mu` 持在**被调回调的整个期间**（`infy_rt.c:2810` 的
       `infy_mtx_lock` → `g_host.call_native_event(…)` → `infy_mtx_unlock`），而 `infy_mtx_lock` 就是
       `AcquireSRWLockExclusive`（`infy_rt_internal.h:61`，非递归、同线程重入即死锁）。§11.1 的"host 回调再调回
@@ -1664,6 +1664,7 @@
       `PTHREAD_MUTEX_RECURSIVE` 在 Windows 这条路不存在，别照抄。成对断言 = 第 2 层嵌套调用返回成功、
       第 9 层报 `R-0902`，两条都要在**真嵌套**的 host 回调里跑，不许再用 setter 伪造深度。
 
+      **cron-54 验收**：选方案 (a)，每线程 TLS 锁深度作为 owner 标记；同线程重入只加逻辑层数，其他线程仍等待同一把平台锁。nesting/lock depth 均入 TLS，`InfyTry` 保存快照，正常返回与 `longjmp` 回滚都只在最外层解锁一次。删除 `infy_test_set_host_nesting`，真回调第 2 层返回 18009（峰值 2）、第 9 层报 `R-0902`（峰值 8）；panic 后两计数归 0，跨线程回调无重叠。rt **32387 → 32398 assertions / 0 failures**，IFBC **180/180 ×2** + `cmp` 相同。四处变异分别以重入超时、深度 7 断言红、跨线程重叠断言红、panic 回滚断言红被抓住，control exit 0 且生产源 SHA-256 不变。库测试 **654/0**、check **exit 0（缓存无输出）**、测试编译 **3 条既有 warning**、release exit 0；tour 七连全 0，C11 **12512**、产物 **205001**（镜像 203850）、build-id 与节点表未变；conformance **85 = 79/0/6，exit 1**。裁定 = 偏差 **D-66**；F72 仍未修。
 - [ ] F49 **`derive` 给每个生成节点盖宿主 item 的 span ⇒ `Program::ty_of` 的键碰撞 ⇒ 阶段 [8] 读回的 `prog.ty(e.span)` 对派生代码不可信**（F9 轮实测）：
       `derive` 的每个构造助手都收同一个 `span`（`check_and_generate`/`gen_*` 里 `let span = agg.span`，
       而 `Agg::from_item` 存的是 `item.span`，`derive.rs:691`），于是生成的 `return 2;` 与生成的 `"a"`
@@ -2428,10 +2429,10 @@
 
 ## 2. 当前指针
 
-> **cron-53 轮收尾（2026-11-28）：F47 勾 `[x]`，下一任务 = F48；F72 仍未修**。
-> F47 已实现 `E-1031` 的 `static mut` unsafe 边界并修复 sema 真实语句 unsafe 状态；`E-1032`/`E-1033`/`E-1034` 仍显式未实现。
-> 基线 **644 → 654 passed / 0 failed**（`borrow` 23→31、`sema` 51→53）、收尾 check **exit 0**、全量测试编译 **3 条既有 warning**、release **7/7 PASS**、五处变异证红并复原；conformance **85 = 79/0/6，exit 1**。
-> 实现提交 **`008e548`**。本轮不跳号；按顺序取 F48（host↔INFY 互递归锁），G9 与既有卫生欠账不在范围。
+> **cron-54 轮收尾（2026-11-28）：F48 勾 `[x]`，下一任务 = F49；F72 仍未修**。
+> F48 用每线程 TLS owner 标记允许 host 同线程互递归，其他线程仍串行；第 2 层真实返回、第 9 层报 `R-0902`，panic 回滚与跨线程串行均有锁点。
+> 基线与收尾均 **654 passed / 0 failed**、check **exit 0（缓存无输出）**、测试编译 **3 条既有 warning**；e2e PASS、四处变异证红且 control 全绿，rt **32398/0**；tour 七连全 0，产物 **205001**（镜像 203850），build-id 未变；conformance **85 = 79/0/6，exit 1**。
+> 本轮不跳号；按顺序取 F49（derive 生成节点 span 碰撞），G9 与既有卫生欠账不在范围。
 
 > **cron-47 轮收尾（2026-11-28）：F41 勾 `[x]`，下一任务 = F42；F72 仍未修**。
 > F41 已把对象安全 trait 的真实 impl 上转接进阶段 [4]（D-62），声明类型保留为 `dyn`；阶段 [8] 仍按 D-50(c) 拒绝发射。

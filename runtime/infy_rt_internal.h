@@ -157,9 +157,7 @@ void infy_test_set_report_observer(InfyReportObserver obs);
 /* Replaces exit(3) on the `process` radius so tests can observe it. Must not return. */
 typedef void (*InfyExitHook)(int code);
 void infy_test_set_exit_hook(InfyExitHook hook);
-/* Drives the §11.1 nesting limit (R-0902) without a re-entrant host callback. */
-void infy_test_set_host_nesting(int32_t depth);
-/* Read sides of the same two counters: a catch point must leave both at its own snapshot. */
+/* Read sides of the per-thread host counters: a catch point must leave both at its own snapshot. */
 int32_t infy_test_host_nesting(void);
 int32_t infy_test_host_lock_depth(void);
 

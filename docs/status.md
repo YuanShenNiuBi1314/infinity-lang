@@ -44,12 +44,12 @@ check ok — 2 file(s), 0 error(s), 0 warning(s), 0 notice(s)   # exit 0
 $ infy build examples/tour
 check ok — 2 file(s), 0 error(s), 0 warning(s), 0 notice(s)
 codegen ok — 12512 byte(s) of C11 written to examples/tour/.infy-build/x86_64-pc-windows-gnu/ci.c (stages [7]-[8]; 1 chain(s), 6 node(s))
-artifact ok — 205060 byte(s) 写到 examples/tour/.infy-build/x86_64-pc-windows-gnu/ci.exe（§7.4：宿主镜像 203909 + 段 blob 1087 + 段尾 64，6 段）
+artifact ok — 205001 byte(s) 写到 examples/tour/.infy-build/x86_64-pc-windows-gnu/ci.exe（§7.4：宿主镜像 203850 + 段 blob 1087 + 段尾 64，6 段）
   build-id d7c4408e84614ac24fe0475c31e1af24c9ab27c2790c605d9e371b4fac370015   # exit 0（C3 轮起阶段 [9] 已落地；**F6 轮换值** = D-17 把 tour 规范化 ⇒ dirhash 变；**F8 / F12 轮未变** —— build-id 的九类输入里没有宿主镜像，而产物字节恰恰因为这两轮改了 `infy_rt.c` 才 199975 → 200644 → 200700）
 $ infy run examples/tour                                        # C4 轮起：[7]-[9] 建到临时目录 + 立即执行
 check ok — 2 file(s), 0 error(s), 0 warning(s), 0 notice(s)
 codegen ok — 12512 byte(s) of C11 written to %TEMP%\infy-run-<pid>-<n>\ci.c (stages [7]-[8]; 1 chain(s), 6 node(s))
-artifact ok — 205060 byte(s) 写到 %TEMP%\infy-run-<pid>-<n>\ci.exe（…）       # 程序的 stdout/stderr 逐字节转发
+artifact ok — 205001 byte(s) 写到 %TEMP%\infy-run-<pid>-<n>\ci.exe（…）       # 程序的 stdout/stderr 逐字节转发
 run ok — 程序退出码 0（stdout 0 字节 / stderr 0 字节，§13.4）                  # 这行在 stderr
 $ echo $?
 0                                                                # 程序 stdout 为空的原因见 BACKLOG F19：没有任何 INFY 构造能写 stdout
@@ -91,7 +91,7 @@ $ infy check target/scratch/cli-test-green; infy test target/scratch/cli-test-gr
 check ok — 1 file(s), 0 error(s), 0 warning(s), 0 notice(s)       # §5.9：mod_test.infy 不进普通构建
 check ok — 2 file(s), 0 error(s), 0 warning(s), 0 notice(s)       # 同一 module，infy test 看得见它
 $ infy build examples/tour --verify-reproducible
-verify-reproducible ok — 两个独立构建目录产物字节相同（205060 字节）            # exit 0，§7.3 第 3 项
+verify-reproducible ok — 两个独立构建目录产物字节相同（205001 字节）            # exit 0，§7.3 第 3 项
 $ infy build examples/tour --cc /no/such/cc
 error: E-0602 · … 无法启动 …（§7.6.2：A 轨工具链缺失或未注册，绝不静默跳过链接）  # exit 6
 $ infy artifact info examples/tour/.infy-build/x86_64-pc-windows-gnu/ci.exe --nodes
@@ -107,7 +107,7 @@ $ gcc -std=c11 -O1 -Wall -Wextra runtime/infy_ifbc.c runtime/infy_dyn.c \
       runtime/infy_rt.c runtime/test_ifbc.c -o ifbc_real && ./ifbc_real
 IFBC harness: 180 asserts, 180 pass, 0 FAIL      # exit 0，0 error / 0 warning；B2 轮真实链生产 infy_rt.c，stdout 与上一行逐字节相同
 $ gcc -std=c11 -O1 -Wall -Wextra runtime/infy_rt.c runtime/test_rt.c -o rt_tests && (cd target/scratch && ./rt_tests)
-32387 assertions, 0 failures                     # exit 0，0 error / 0 warning；链的是生产 infy_rt.c；C3 轮 +32（Rust 写 ↔ C 读的夹具锁 + D-33）；F8 轮 +5 = §11.1 host 调用跨 panic 的回滚（4 条 CK_EQ + 1 条 expect_panic）；F12 轮 +13 = `infy_cleanup_cancel` 的四组（非栈顶摘除只免跑一次 Drop / 按地址而非按值命中 / 跳过 scope 哨兵 / `#[must_drop]` 仍报 R-0730）
+32398 assertions, 0 failures                     # exit 0，0 error / 0 warning；链的是生产 infy_rt.c；C3 轮 +32（Rust 写 ↔ C 读的夹具锁 + D-33）；F8 轮 +5 = §11.1 host 调用跨 panic 的回滚（4 条 CK_EQ + 1 条 expect_panic）；F12 轮 +13 = `infy_cleanup_cancel` 的四组（非栈顶摘除只免跑一次 Drop / 按地址而非按值命中 / 跳过 scope 哨兵 / `#[must_drop]` 仍报 R-0730）
 $ gcc -std=c11 -Wall -Wextra -c runtime/infy_rt.c
 （无输出）                                        # exit 0，0 warning（B3 的验收命令；三项语义已于 B3 轮落地，见下文 B3 一节）
 $ infy fmt --check examples/tour
@@ -132,7 +132,7 @@ $ infy conformance --update-golden                 # §12.4 要求显式授权�
 error: `infy conformance --update-golden` 被拒绝：§12.4 要求显式授权（`--i-know-this-is-breaking`），因为改动黄金文件等于改语义。
 ```
 
-> **一行口径（F6 轮，2026-10-17）**：`infy fmt --check examples/tour` 从本轮起 **exit 0**（偏差 **D-17** 已裁 = §9.5 胜、样例侧改写到规范形态）。下文各轮小节里的 `exit 2`（F6 未裁决）、生成 C11 **12513** 字节、`build-id 4d8250b5…55ba`、节点表行号 **8/9/10/11/16/19** 全是**裁决前那棵树**的当时实测值，保留为历史；现值 = **12512** / **`d7c4408e…370015`** / **7/8/9/10/16/20**（产物 199975 与段 blob 738 没动）。这三组数只随 tour 的字节动。**F8 轮再加一句口径**：产物字节是**宿主镜像**的函数，`infy_rt.c` 一动它就动 ⇒ 该行写作时的该行写作时的本机现值 **200700**（宿主镜像 199898；**F12 轮 200644 → 200700** = `infy_rt.c` 多了 `infy_cleanup_cancel`，+56 字节；**F17 轮 → 204548、F18 轮 → 205060**，现值以本文件的 `artifact ok` 那行为准），而 build-id / C11 / 节点表行号三组没动（它们的输入里没有宿主镜像） —— 谁把规范化回滚掉，CI 步 12 的门禁与 `fmt::tests::the_tour_sources_are_the_9_5_fixpoint` 会同时红，不会静默。
+> **一行口径（F6 轮，2026-10-17）**：`infy fmt --check examples/tour` 从本轮起 **exit 0**（偏差 **D-17** 已裁 = §9.5 胜、样例侧改写到规范形态）。下文各轮小节里的 `exit 2`（F6 未裁决）、生成 C11 **12513** 字节、`build-id 4d8250b5…55ba`、节点表行号 **8/9/10/11/16/19** 全是**裁决前那棵树**的当时实测值，保留为历史；现值 = **12512** / **`d7c4408e…370015`** / **7/8/9/10/16/20**（产物 199975 与段 blob 738 没动）。这三组数只随 tour 的字节动。**F8 轮再加一句口径**：产物字节是**宿主镜像**的函数，`infy_rt.c` 一动它就动 ⇒ 该行写作时的该行写作时的本机现值 **200700**（宿主镜像 199898；**F12 轮 200644 → 200700** = `infy_rt.c` 多了 `infy_cleanup_cancel`，+56 字节；**F17 轮 → 204548、F18 轮 → 205060、F48 轮 → 205001**，现值以本文件的 `artifact ok` 那行为准），而 build-id / C11 / 节点表行号三组没动（它们的输入里没有宿主镜像） —— 谁把规范化回滚掉，CI 步 12 的门禁与 `fmt::tests::the_tour_sources_are_the_9_5_fixpoint` 会同时红，不会静默。
 
 654 项按模块（`cargo test --offline --lib -j 1 -- --list` 逐条分组计数，合计 654；**F47 轮实测** = 644 + 10：`borrow` 23 → **31**、`sema` 51 → **53**；**F45 轮实测** = 640 + 4：`fmt` 41 → **43**、`cli` 62 → **64**；**F44 轮实测** = 638 + 2：`cli` 60 → **62**；**F43 轮实测** = 635 + 3：`cli` 57 → **60**；**F42 轮实测** = 631 + 4：`sema` 47 → **51**；**F41 复核轮实测** = 628 + 3：`sema` 45 → **47**、`parser` 15 → **16**；**F41 首轮实测** = 622 + 6：`sema` 40 → **45**、`codegen` 37 → **38**；**F40 轮实测** = 619 + 3：`cli` 55 → **57**、`stdlib` 4 → **5**；**F17 轮实测** = 上一档 613 + 6：`artifact` 18 → **24**（EnvOffsets 写回读、区段推导、拒绝、渲染六锁 = P42）；**上一档 F16 轮实测** = 上一档 606 + 7：`cli` 48 → **55**；**上一档 F15 轮实测** = 上一档 583 + 23：新模块 `fmtstr` 0 → **10** · `macro_expand` 35 → **40** · `sema` 37 → **40** · `codegen` 34 → **37** · `parser` 14 → **15** · `cli` 47 → **48**；**上一档 F14 轮实测** = 上一版 579 + 4：`sema` 35 → **37** · `codegen` 33 → **34** · `borrow` 22 → **23**；上一版 570 = F12/F53 轮实测，再上一版 561 = F11 轮实测）：
 `lexer` 79 · `derive` **58**（**F9 轮 +1** = `generated_integer_literals_use_the_single_source_literal_shape`，把派生体的整数字面量钉在 parser 那一支形状上） · `fmt` **43**（**F45 轮 +2** = `check_file` 对非 `.infy` 与排除项返回跳过且零诊断；**F6 轮 +1** = `the_tour_sources_are_the_9_5_fixpoint`，把 `examples/tour` 读回来逐字节比它自己的 §9.5 输出；**F10/F51 轮 +1** = `a_discriminant_wider_than_u128_is_reprinted_not_dropped`，格式化器不许把放不下 `u128` 的判别式整段删掉） · `cli` **64**（**F45 轮 +2** = 显式非 `.infy` 零写盘跳过、最近 `.infyfmt` 与 CLI 行宽覆盖；**F44 轮 +2** = 裸 `fmt` 只写 stdout 且不写盘、`-w` 单独写盘与多文件默认零写盘拒绝（D-64）；**F43 轮 +3** = 未知开关统一拒绝、按命令白名单与缺值、conformance 独立解析器；C5 轮 16 → D1(2) 轮 20 → D2 轮 28 → D3 轮 33 → E2 轮 38 → F2 轮 39 → F4 轮 41 → F5 轮 46 → **F10/F51 轮 47** = `VALUE_OPTS` 的逐项跳值 + 取值点源码回扫 + 三条命令的目录参数本体 + 空目录/缺 module 的显式失败 + `expand --derive` 的显式拒绝 + `over_wide_discriminants_stop_check_instead_of_wrapping` 的端到端 exit 2） ·
@@ -167,7 +167,7 @@ error: `infy conformance --update-golden` 被拒绝：§12.4 要求显式授权�
 B 轨 `src/btrack.rs` 的**库内**链路（探针→扫描→降级→本侧装载自检）已于 **D1(1) 轮**跑通并带 23 项单测，**D1(2) 轮**接进 CLI（阶段 [6a]）并把镜像交给 C 侧装载（30 项单测 + `ifbc_py_unit.bin` 夹具）⇒ D1 已勾；
 **D2 轮**再把 §7.8.4 的 `infy ifbc dump|verify` 命令接上（`cli` 20 → **28**，双侧文本第一次在命令层比对）。
 B 轨剩下的缺口在**产物那半边**：阶段 [8] 没有通往 IFBC VM 的调用通道 ⇒ `.inf ifbc` 恒空、含 `@py` 的 module 走不到 [9]（**F29**），§7.7.1 样例本体也被能力表红着拒（**F30**）；
-C 侧 harness(`runtime/test_rt.c`) **B1 轮已收敛**（**当前口径 32387 断言 / 0 失败（F17 轮 +29：C 侧读 EnvOffsets/ResourceKeys + 行数逃逸拒绝；F18 轮 +5 = 段表手写期望块那 5 条 CK）**，直接链生产 `infy_rt.c`；C3 轮那次是 32335，F8 轮 +5，F12 轮 +13 = `infy_cleanup_cancel` 四组）；
+C 侧 harness(`runtime/test_rt.c`) **B1 轮已收敛**（**当前口径 32398 断言 / 0 失败（F48 轮 +11；F17 轮 +29：C 侧读 EnvOffsets/ResourceKeys + 行数逃逸拒绝；F18 轮 +5 = 段表手写期望块那 5 条 CK）**，直接链生产 `infy_rt.c`；C3 轮那次是 32335，F8 轮 +5，F12 轮 +13 = `infy_cleanup_cancel` 四组）；
 `src/host.rs`、`src/doc.rs` 是 1 行占位文件（`src/conformance.rs` 的占位状态在 E1 轮结束，见下文 E1 一节）（`src/artifact.rs` 已于 C3 轮从"不存在"落成 §7.4 容器写入器 + 读取器 + §7.3 build-id，18 项独立单测）（`src/hir.rs` 已于 C1 轮落成声明层 IR，不再是占位）（**§11 `HostApi` 之前被 README 标成 ✅，是文档错误，本轮已改为未实现**）；
 A 轨只落了 `@c` + `cc` + 标量/指针那一半（§7.6.2 工具链注册、§7.6.5 反向导出、§7.6.6 进程隔离未实现 = F32/F33）、`std.net` TLS、`infy lsp` 未实现。
 IFBC 断言（B3 轮 79 → 82，D4(2) 轮 **82 → 146**：合并线格式 + 17 条间隙指令 + Rust 写↔C 读执行的夹具；
@@ -2236,3 +2236,24 @@ tour 七连全 0，C11 **12512**、产物 **205060**、build-id `d7c4408e…3700
 conformance **85 = 79 Pass / 0 Fail / 6 Blocked，exit 1**。实现提交 **`008e548`**。
 
 **边界**：G9 的 `E-1031`…`E-1034` 全套正反语料与变异仍未完成；F72 未修。下一任务 = **F48**。
+
+## F48 轮（2026-11-28，cron-54）：host 同线程互递归与跨线程串行
+
+根因是 `g_host_mu` 的非递归平台锁覆盖整个 host 回调，同线程第二层调用再次取锁即死锁。
+按 F48 方案 (a)，用每线程 TLS 锁深度作为 owner 标记：深度非零只允许本线程增加逻辑重入层，
+其他线程仍等待同一把平台锁。nesting 与 lock depth 都改为 TLS；`R-0902` 在取锁前判定。
+`InfyTry` 保存两者快照，panic 的 `longjmp` 路径回滚，只有最外层帧回到深度 0 才解锁一次。
+删除 `infy_test_set_host_nesting` 伪造入口；验收由真实 host 回调递归产生。
+
+**实测**：开工与收尾 check exit 0（缓存无输出）、test **654 passed / 0 failed**（编译输出 3 条既有 warning）；release build exit 0。
+`scripts/f48-e2e.py --apply` **PASS**：第 2 层返回 18009 且峰值 2，第 9 层报 `R-0902` 且峰值 8；
+回调 panic 后两计数均回 0，跨线程回调无重叠且 worker 深度 1。rt **32398 assertions / 0 failures**
+（32387 → 32398），两条 IFBC **180/180** 且输出逐字节相同，四份编译日志均 0 字节。
+四处变异各自证红：重入再次取锁 **20 s 超时**、上限 8 改 7 **exit 1**、跨线程跳过锁 **exit 1**、
+删除 nesting 回滚 **exit 3**；control **exit 0**，生产源 SHA-256 不变。
+tour 七连全 exit 0，C11 **12512**、产物 **205001**（宿主镜像 203850 + blob 1087 + 段尾 64）、
+build-id **`d7c4408e84614ac24fe0475c31e1af24c9ab27c2790c605d9e371b4fac370015`** 未变，
+节点表仍 7/8/9/10/16/20；conformance **85 = 79 Pass / 0 Fail / 6 Blocked，exit 1**。
+
+**边界**：只实现 F48 方案 (a)，没有把回调移到锁外；host 持锁期间不得 join 另一个等待该锁的线程。
+F72 与既有卫生欠账未修。下一任务 = **F49**。

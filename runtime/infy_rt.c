@@ -54,9 +54,10 @@ INFY_TLS uint8_t      infy_tls_unwinding = 0;
  * counters it restores live there. */
 static void host_call_rollback(int32_t to_depth, int32_t to_lock_depth);
 
-/* Kept above the unwind plumbing: both catch points snapshot these two at install time. */
-static int32_t g_host_nesting = 0;
-static int32_t g_host_lock_depth = 0;  /* g_host_mu acquisitions in flight = rollback unit */
+/* A nonzero thread-local lock depth is this thread's ownership marker for g_host_mu. Other
+ * threads still block on the platform mutex; only the owning thread may add re-entry levels. */
+static INFY_TLS int32_t tls_host_nesting = 0;
+static INFY_TLS int32_t tls_host_lock_depth = 0;
 
 /* Allocation counters (§10.14 std.rt.mem_stats). */
 static _Atomic uint64_t g_live_bytes = 0, g_live_objs = 0, g_total_allocs = 0, g_arena_bytes = 0;
@@ -505,8 +506,8 @@ int infy_rt_catch(void (*fn)(void*), void* ctx, InfyRCode* out_code) {
     t.focus_id = tls_has_focus ? tls_focus_id : 0;
     t.chain_id = tls_has_focus ? tls_chain_id : 0;
     t.node_idx = tls_has_focus ? tls_node_idx : 0;
-    t.host_depth = g_host_nesting;
-    t.host_lock_depth = g_host_lock_depth;
+    t.host_depth = tls_host_nesting;
+    t.host_lock_depth = tls_host_lock_depth;
     infy_tls_try = &t;
     if (setjmp(t.jb) == 0) {
         fn(ctx);
@@ -2294,8 +2295,8 @@ static void dispatch_node(InfyFocus* f) {
     memset(&t, 0, sizeof t);
     t.prev = infy_tls_try;
     t.focus_id = f->id; t.chain_id = f->chain_id; t.node_idx = f->node_idx;
-    t.host_depth = g_host_nesting;
-    t.host_lock_depth = g_host_lock_depth;
+    t.host_depth = tls_host_nesting;
+    t.host_lock_depth = tls_host_lock_depth;
     infy_tls_try = &t;
 
     tls_has_focus = 1;
@@ -2826,7 +2827,7 @@ InfyOutVal infy_host_call_event(uint32_t id, const InfyArgFrame* args, const Inf
     InfyOutVal out;
     memset(&out, 0, sizeof out);
     host_sync();
-    if (g_host_nesting >= 8) {
+    if (tls_host_nesting >= 8) {
         /* §11.1: host↔INFY mutual recursion deeper than 8 levels is R-0902 */
         infy_panic(R_HOST_NESTING, "host callback nesting exceeds 8 levels (§11.1)", at);
         return out;
@@ -2848,13 +2849,12 @@ InfyOutVal infy_host_call_event(uint32_t id, const InfyArgFrame* args, const Inf
     memset(&empty, 0, sizeof empty);
     const InfyArgFrame* a = args ? args : &empty;
     int8_t rc;
-    infy_mtx_lock(&g_host_mu);          /* §11.1: hosts need not lock themselves */
-    g_host_lock_depth++;
-    g_host_nesting++;
+    if (tls_host_lock_depth == 0) infy_mtx_lock(&g_host_mu);
+    tls_host_lock_depth++;
+    tls_host_nesting++;
     rc = g_host.call_native_event(g_host.self, id, a, &out);
-    g_host_nesting--;
-    g_host_lock_depth--;
-    infy_mtx_unlock(&g_host_mu);
+    tls_host_nesting--;
+    if (--tls_host_lock_depth == 0) infy_mtx_unlock(&g_host_mu);
     if (rc != 0) {
         char b[128];
         snprintf(b, sizeof b, "host event %u returned %d — unmapped host error (§11: E-0900 family)",
@@ -2956,17 +2956,17 @@ void infy_host_clear_query(void) {
 uint8_t infy_host_is_registered(void) { return g_host_registered; }
 uint8_t infy_host_handshake_done(void) { return g_handshake_done; }
 void infy_host_mark_chains_started(void) { g_chains_started = 1; }
-void infy_test_set_host_nesting(int32_t n) { g_host_nesting = n; }
-int32_t infy_test_host_nesting(void) { return g_host_nesting; }
-int32_t infy_test_host_lock_depth(void) { return g_host_lock_depth; }
+int32_t infy_test_host_nesting(void) { return tls_host_nesting; }
+int32_t infy_test_host_lock_depth(void) { return tls_host_lock_depth; }
 
 static void host_call_rollback(int32_t to_depth, int32_t to_lock_depth) {
-    /* A panic whose unwind target sits above an infy_host_call_event frame skips that frame's
-     * `g_host_nesting--` *and* its unlock. Left alone, the focus then reports R-0902 for every
-     * later host call (§11.1) and the next call deadlocks on the non-recursive g_host_mu.
-     * Rolls back only — rolling forward would invent levels this catch point never saw. */
-    while (g_host_lock_depth > to_lock_depth) { g_host_lock_depth--; infy_mtx_unlock(&g_host_mu); }
-    if (g_host_nesting > to_depth) g_host_nesting = to_depth;
+    /* Re-entry adds logical frames without taking the non-recursive mutex again. The mutex is
+     * released only when this thread's outermost frame is rolled back. */
+    if (tls_host_lock_depth > to_lock_depth) {
+        tls_host_lock_depth = to_lock_depth;
+        if (tls_host_lock_depth == 0) infy_mtx_unlock(&g_host_mu);
+    }
+    if (tls_host_nesting > to_depth) tls_host_nesting = to_depth;
 }
 /* ======================= artifact container (§7.4) ======================= */
 

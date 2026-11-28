@@ -25,6 +25,8 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+#include <sched.h>
+#include <time.h>
 #endif
 
 static int g_checks = 0;
@@ -1722,17 +1724,74 @@ static InfyEnvSnapshot g_fake_env;
 static const InfyEnvSnapshot* fake_env_static(void) { return &g_fake_env; }
 
 static const InfyEnvSnapshot* fake_env(void* self) { (void)self; return fake_env_static(); }
+static int32_t g_host_peak_depth;
+static _Atomic int g_host_active, g_host_release, g_host_worker_calling;
+static _Atomic int g_host_worker_done, g_host_worker_value, g_host_overlap, g_host_worker_depth;
+static _Atomic int g_host_worker_entered;
+static infy_test_thread g_host_worker;
+
+static void host_yield(void) {
+#ifdef _WIN32
+    Sleep(0);
+#else
+    sched_yield();
+#endif
+}
+
+static THREAD_FN host_serial_worker(void* arg) {
+    (void)arg;
+    InfyArgFrame fr;
+    InfyOutVal v;
+    memset(&fr, 0, sizeof fr);
+    g_host_worker_calling = 1;
+    v = infy_host_call_event(9006, &fr, LOC(307, 1, 0));
+    g_host_worker_value = v.tag == 1 ? (int)v.v.i : -1;
+    g_host_worker_done = 1;
+    return THREAD_RET;
+}
+
 static int8_t fake_event(void* self, uint32_t id, const InfyArgFrame* args, InfyOutVal* out) {
     (void)self; (void)args;
-    if (id == 4040u) return -1;                       /* a host that reports an unmapped error */
-    if (id == 9002u) {
-        /* §11.1 mutual recursion: the host calls back into the runtime and that call panics, so
-         * the longjmp target is above *this* frame — the in-flight nesting level and the host
-         * lock are then both owed a rollback. */
+    int32_t depth = infy_test_host_nesting();
+    if (id != 9006u && depth > g_host_peak_depth) g_host_peak_depth = depth;
+    if (id == 4040u) return -1;
+    if (id == 9002u || id == 9005u) {
         InfyArgFrame inner;
         memset(&inner, 0, sizeof inner);
-        (void)infy_host_call_event(31337, &inner, LOC(304, 1, 0));
-        return 0;                                     /* not reached: the panic unwinds past here */
+        (void)infy_host_call_event(id == 9002u ? 31337u : 9005u, &inner, LOC(304, 1, 0));
+        return 0;
+    }
+    if (id == 9003u) {
+        InfyArgFrame inner;
+        InfyOutVal v;
+        memset(&inner, 0, sizeof inner);
+        v = infy_host_call_event(9004, &inner, LOC(305, 1, 0));
+        if (out) { out->tag = 1; out->v.i = v.v.i + 1; }
+        return 0;
+    }
+    if (id == 9006u) {
+        g_host_worker_entered = 1;
+        g_host_worker_depth = depth;
+        g_host_active++;
+        while (!g_host_release) host_yield();
+        g_host_active--;
+    } else if (id == 9007u) {
+        g_host_active++;
+        thread_start(&g_host_worker, (THREAD_FN(*)(void*))host_serial_worker, 0);
+        while (!g_host_worker_calling) host_yield();
+        for (int i = 0; i < 1000 && !g_host_worker_entered; i++) {
+#ifdef _WIN32
+            Sleep(1);
+#else
+            {
+                struct timespec pause = { 0, 1000000 };
+                nanosleep(&pause, 0);
+            }
+#endif
+        }
+        g_host_overlap = g_host_active != 1;
+        g_host_release = 1;
+        g_host_active--;
     }
     if (out) { out->tag = 1; out->v.i = (int64_t)id * 2; }
     return 0;
@@ -1765,10 +1824,8 @@ static void e_call_unknown(void) { InfyArgFrame fr; memset(&fr, 0, sizeof fr);
 static void e_call_err(void)  { InfyArgFrame fr; memset(&fr, 0, sizeof fr);
                                  (void)infy_host_call_event(4040, &fr, LOC(301, 1, 0)); }
 static void e_call_deep(void) {
-    infy_test_set_host_nesting(8);
     InfyArgFrame fr; memset(&fr, 0, sizeof fr);
-    (void)infy_host_call_event(5, &fr, LOC(302, 1, 0));
-    /* unreachable: the panic unwinds to expect_panic's catch point, which owns the rollback (F8) */
+    (void)infy_host_call_event(9005, &fr, LOC(302, 1, 0));
 }
 static void e_host_panic_inside(void) {
     InfyArgFrame fr; memset(&fr, 0, sizeof fr);
@@ -1803,22 +1860,36 @@ static void test_host(void) {
 
     /* unknown id -> R-0900 (the version-mismatch symptom, §11.2); host error -> R-0900 */
     infy_host_register_events(0, 0, 0);                 /* no registry: only the host answers */
-    static const uint32_t both[3] = { 5, 4040, 9002 };
-    infy_host_register_events(both, 3, 0);
+    static const uint32_t both[8] = { 5, 4040, 9002, 9003, 9004, 9005, 9006, 9007 };
+    infy_host_register_events(both, 8, 0);
     expect_panic("event id unknown to host", R_HOST_UNMAPPED, e_call_unknown);
     expect_panic("host returned an error", R_HOST_UNMAPPED, e_call_err);
-    /* nesting deeper than 8 is R-0902 (§11.1) */
-    expect_panic("host nesting > 8", R_HOST_NESTING, e_call_deep);
-    /* F8, first half: the catch point — not the harness — must hand the depth back. The old code
-     * needed `infy_test_set_host_nesting(0)` here; reading 0 now is what replaces that crutch. */
-    CK_EQ(infy_test_host_nesting(), 0);
-    CK_EQ(infy_test_host_lock_depth(), 0);
 
-    /* F8, second half: a panic raised *inside* the host callback crosses the frame that holds the
-     * lock, so the rollback owes both a decrement and an unlock (g_host_mu is not re-entrant). */
+    {
+        int before = g_failures;
+        InfyArgFrame fr; memset(&fr, 0, sizeof fr);
+        InfyOutVal v = infy_host_call_event(9003, &fr, LOC(305, 1, 0));
+        CK_EQ(v.tag, 1u);
+        CK_EQ(v.v.i, 18009);
+        CK_EQ(g_host_peak_depth, 2);
+        CK_EQ(infy_test_host_lock_depth(), 0);
+        if (g_failures == before) printf("PASS host nesting level 2\n");
+    }
+
+    {
+        int before = g_failures;
+        g_host_peak_depth = 0;
+        expect_panic("host nesting > 8", R_HOST_NESTING, e_call_deep);
+        CK_EQ(g_host_peak_depth, 8);
+        CK_EQ(infy_test_host_nesting(), 0);
+        CK_EQ(infy_test_host_lock_depth(), 0);
+        if (g_failures == before) printf("PASS host nesting level 9 rejected\n");
+    }
+
     expect_panic("host callback panics mid-frame", R_HOST_UNMAPPED, e_host_panic_inside);
     CK_EQ(infy_test_host_nesting(), 0);
     CK_EQ(infy_test_host_lock_depth(), 0);
+    printf("PASS host panic rollback\n");
 
     /* a well-formed call returns the value the host wrote — this is the end-to-end half of F8:
      * before the rollback it either deadlocked on the leaked lock or false-reported R-0902 */
@@ -1826,6 +1897,23 @@ static void test_host(void) {
     InfyOutVal v = infy_host_call_event(5, &fr, LOC(303, 1, 0));
     CK_EQ(v.tag, 1u);
     CK_EQ(v.v.i, 10);
+
+    {
+        int before = g_failures;
+        InfyArgFrame fr; memset(&fr, 0, sizeof fr);
+        g_host_active = g_host_release = g_host_worker_calling = 0;
+        g_host_worker_done = g_host_worker_value = g_host_overlap = g_host_worker_depth = 0;
+        g_host_worker_entered = 0;
+        (void)infy_host_call_event(9007, &fr, LOC(308, 1, 0));
+        thread_join(g_host_worker);
+        CK_EQ(g_host_overlap, 0);
+        CK_EQ(g_host_worker_done, 1);
+        CK_EQ(g_host_worker_value, 18012);
+        CK_EQ(g_host_worker_depth, 1);
+        CK_EQ(infy_test_host_nesting(), 0);
+        CK_EQ(infy_test_host_lock_depth(), 0);
+        if (g_failures == before) printf("PASS host callbacks serialised across threads\n");
+    }
 
     /* std.host.query: keys are host-named, the language layer enumerates nothing (§10.8) */
     infy_host_set_query("queue/depth", INFY_HQ_INT, 42, infy_str_of(""));

@@ -1445,6 +1445,30 @@ F45 把既有 `fmt::check_file`/`InfyfmtConfig` 接进真实 CLI，并定死以�
 release `scripts/f45-e2e.py --apply` **18/18 PASS**；`scripts/f45-mutation-probe.py --apply`
 三处变异各得 exit 101 / `test result: FAILED`，按字节 + SHA-256 复原后 control exit 0。
 
+## D-66 §11.1 host↔INFY 互递归的锁所有权：F48 选方案 (a)，以每线程 TLS 锁深度识别 owner
+
+§11.1 要求 host↔INFY 互递归最多 8 层、第 9 层报 `R-0902`，但没有规定非递归平台锁如何
+识别 owner。F48 定死以下规则：
+
+1. **采用 F48 方案 (a)，不同时实现方案 (b)。** 回调仍在 `g_host_mu` 临界区内执行；不把回调
+   移到锁外，不改成“每次调用一个事件锁”。
+2. **owner 标记 = 当前线程的 TLS 锁深度。** `tls_host_lock_depth != 0` 表示本线程已经持有
+   `g_host_mu`；同线程重入不再次调用非递归 `infy_mtx_lock`，只增加 TLS 逻辑层数。其他线程的
+   TLS 深度为 0，仍等待同一把平台锁，因此跨线程回调保持串行。这里不依赖把 `pthread_t`
+   不可移植地转成整数，也不要求 Windows 上不存在的递归 pthread mutex。
+3. **nesting 与锁深度都是每线程状态。** `tls_host_nesting >= 8` 在取锁前拒绝并报 `R-0902`；
+   同线程嵌套返回成功，其他线程不共享逻辑递归深度。
+4. **正常返回与 panic 回滚对称。** `InfyTry` 保存两计数快照；`longjmp` 后恢复到 catch 点
+   快照，只降不升。锁只在当前线程最外层帧回到锁深度 0 时解锁一次，重入帧不单独解锁。
+5. **测试必须真实递归。** 删除 `infy_test_set_host_nesting` 写入入口，只保留两计数只读探针；
+   第 2 层由 host 回调真实调回 runtime 并返回，第 9 层由同一夹具持续真实递归触发。
+6. **持锁回调不得 join 等待该锁的其他线程。** 跨线程串行测试在外层 host 调用返回并解锁后
+   才 join worker，避免测试自身制造等待环。
+
+锁点 = `test_rt.c` 的真嵌套第 2/9 层、panic 快照回滚、跨线程不重叠断言。
+`scripts/f48-e2e.py --apply` PASS；`scripts/f48-mutation-probe.py --apply` 四处变异各自证红，
+control exit 0 且生产源字节不变。F72 与 `src/host.rs` 占位状态不在本条范围内。
+
 ## D-52 §4.1 的显式判别式在 AST 里存什么、超宽之后由哪一层报 `E-0042`、格式化器打印什么，规范都没写：F10/F51 轮的四处定死
 
 §2.8 只说"无后缀整型超出 `i128` → `E-0042`"，D-25 只推论出"判别式装不进 `uint32_t` 标签就是 `E-0042` 而不是截断"。
