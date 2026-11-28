@@ -1569,6 +1569,10 @@ M2 = 把 `parser` 的 `Some(Discriminant{..})` 换回 `i.value.map(..)`（复刻
 （修前是 `uint32_t a[0]` + `sizeof(S) == 0` 且 `check` exit 0，实测于本轮保存的旧二进制），
 要让 §2.12 的"const 读取"与声明顺序无关，需要常量前置 pass 或定点迭代。
 
+**F52 当前纠正（cron-57，2026-11-29）**：上述 (e) 是 F11 当时实测，保留为历史。
+字段/签名/impl 类型现于注册阶段解析一次，`unresolved_ty_spans` 已撤；const 全部前置登记后定点
+求值，后声明与链式引用可求值，环显式失败。完整裁定与边界见 **D-69**。
+
 **变异探针（五条全实测，跑在副本树里，仓库一字不动；脚本 = `scripts/f11-mutation-probe.ps1`）**：
 control（无变异）= `561 passed / 0 failed`；M1 = 两处长度求值换回 `Some(self.const_eval_usize(len).unwrap_or(0))`
 ⇒ **4 条红**（`a_const_read_is_the_array_length` · `a_repeat_expression_length_reports_once` ·
@@ -1966,3 +1970,23 @@ lock 比对"；§13.4 的 `artifact` 只列了 `info|sections`；§13.4 的退�
   既有 std 冲突仍为 `E-0507` / exit 2；已有清单仍为 exit 4，不覆盖清单或源文件。
 * **(e) 不扩张到导入解析。** 本条只裁定 `init` 的文件系统落点与清单保存；绝对路径可用不等于
   import 搜索规则接受绝对路径，也不改变 §5.3 的包解析次序。
+
+
+## D-69 F52 的阶段 [4] 声明类型与 const 身份
+
+* **(a) 声明类型只有一个解析口。** struct 字段、函数签名、impl 自身类型在注册阶段解析并保存，
+  检查阶段只复用与校验，不再对同一 AST 类型调 `ty_from_ast`。`[u32; 1 / 0]` 因此只报一条
+  `E-0062`，不靠 `Span` 去重掩盖重复工作。
+* **(b) Dyn 字段校验延后。** collect 期只登记 `Ty::Dyn`，所有 trait 注册后再按完整对象安全判据
+  校验并 prune；未知 trait 为 `E-0131`，非对象安全为 `E-0167`。该判据只覆盖本轮 struct 字段与
+  签名类型，不声称 TypeAlias/Static/enum payload 全部覆盖（F73）。
+* **(c) const 先声明后求值。** 所有 `ConstInfo` 先登记，再按轮次定点求值；每轮无进展时对所有
+  pending 初值显式报 `E-0060`，Path/Call 不再获得静默豁免。
+* **(d) 常量身份以 package 为界。** 裸名只查当前 package；qualified owner 的 `::` 映射为 `/`，
+  只接受完整 package 或唯一包路径后缀。值折叠与表达式类型查询共用同一个索引函数，避免值和
+  类型分叉；阶段 [8] 从同一 package 身份取 HIR 符号，不再全局按名命中首个常量。同包重名 const
+  的拒绝仍是 F74，不在本条中假装已实现。
+* **(e) impl 的 Fn/Event 都先注册。** `check_body` 按完整 `Span` 找已登记的 `FnInfo` 并复用
+  params/ret；Event 走同一注册通道，不再触发 `expect("registered function")`。
+* **(f) 不扩张声明面。** 本轮没有改 HIR 布局规则、C ABI、导入搜索或 std 调用发射；tour 的 C11、
+  build-id 与节点表保持不变是复验结果，不是省略验证的理由。

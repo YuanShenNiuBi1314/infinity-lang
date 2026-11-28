@@ -1576,6 +1576,13 @@
       `infy build` 仍不能据此声称调用会生成或运行。验收：至少 `std.fs.read_to_str` 与
       `std.chain.id` 从同一 release 二进制走通 check → build → run，生成 C 中出现对应 native 符号；
       无 native 的 `std.net` 三条继续显式 `E-0202`，不得回退成假成功。
+- [ ] F73 **TypeAlias/Static 的 Dyn 声明未在 trait 注册后校验**（F52 终审发现，未改）：
+      `type A = dyn Nope;` 与 `static S: dyn Nope` 在 collect 期只登记 `Ty::Dyn`，`check_item`
+      没有对应分支，未知 trait/非对象安全 trait 均无 `E-0131`/`E-0167`。验收：两类声明各有未知 trait
+      与非对象安全 trait 反例、合法 trait 正例，并确认下游只收到 prune 后的类型。
+- [ ] F74 **同包重名 const 的登记索引与求值索引不一致**（F52 终审发现，未改）：
+      `declare_const` 后者覆盖 `by_path`，而 `const_value`/`const_index` 的裸名查找取前者，值和类型
+      可来自不同声明。验收：同包重名 const 在阶段 [4] 显式拒绝且不进入后续阶段，不借用跨包同名项。
 - [x] F41 **`dyn` 上转（强制转换）在阶段 [4] 已接通**（F4 轮定位，F41/cron-47 修复）：
       `let s: dyn Shape = Sq{ side: 1.0 };` 报 `E-0110 绑定类型不匹配：声明 Shape，实际 Sq`（诊断还把类型打成 `Shape` 而不是 `dyn Shape`），
       而 §4.1 明写 `dyn Trait` 是胖指针、§4.14 给了对象安全判据（`E-0167`）—— 规范要的是"具体类型 → `dyn T`"的隐式上转，
@@ -1721,7 +1728,7 @@
       `derive` 那层的 `as u32` 保持不变，理由是可达性而不是等价（F35 仍挡着所有 derive）⇒ D-52(e) 加了措辞红线。
 
       **cron-56 验收**：相对路径按 CWD、绝对路径直接解析，完整参数同时是创建目标与 `[module].path`；清单复用 TOML basic-string 编码器，Windows 反斜杠原样往返。临时父目录 init `parent/child` 后只出现 `parent`，真实 `<父>/<子>/MODULE.infy.toml` 与 `cmd/child/main.infy` 均存在，仓库根零新增，打印位置与清单 `path = "parent/child"` 一致；重复 init exit 4 且两文件字节不变，嵌套 check/build 均 0；Windows 绝对路径打印/TOML/check 均通过；缺参、空串、`.`、`..` 均 exit 1 且零新增，`std/example` exit 2 且零新增。库测试 **656 → 659 passed / 0 failed**（`cli` 64→67），check exit 0 / 3 条既有 warning；release build exit 0，e2e **12/12 PASS**；两处变异均 exit 101 / 指定测试 FAILED，按字节 + SHA-256 + CRLF 复原后两条 control exit 0。tour 七连全 0，C11 **12512**、产物 **205001**；C 四链全 0，rt **32398/0**，IFBC **180/180 ×2**；conformance **85 = 79 Pass / 0 Fail / 6 Blocked，exit 1**。裁定 = **D-68**；实现提交 **`d9a80b073a93eb5ba01e0aa07be6e6c8b73dd5a3`**。
-- [ ] F52 **同一份 `Type` 在阶段 [4] 被解析两遍，而 `const` 表按 item 顺序填充**（F11 轮实测，未改）：
+- [x] F52 **声明类型在阶段 [4] 只解析一次，const 前置登记后定点求值**（F11 轮登记，cron-57 交付）：
       `sema.rs:607`（注册通道，产出的 `Ty` 进 `prog.structs` 并被阶段 [7] 的布局器消费）与 `sema.rs:923`
       （`check_item` 的字段校验）对同一份 `f.ty` 各调一次 `ty_from_ast`。两遍的代价有实测形状：
       `struct S { pub a: [u32; 1 / 0] }` 打 **2 条 `E-0062`**（同一坐标同一码），而 F11 刚加上长度诊断时
@@ -1739,6 +1746,7 @@
       那份源码 `check` **exit 0** 且发出的 C 是 `uint32_t a[4]`（本轮把该形状同时用作正反例语料）；
       两条各自成对测试。
 
+      **cron-57 验收**：字段、函数签名与 impl 自身类型在注册阶段解析一次，检查阶段复用；撤掉 `unresolved_ty_spans`，`[u32; 1 / 0]` 恰一条 `E-0062`。const 全部前置登记后定点求值，`struct S { pub a: [u32; N] } const N: u32 = 4;` 与链式 const 的 release check/build 均 0，生成 `uint32_t a[4]`/`a[6]` 且布局断言一致；未知长度/除零各一条根因诊断，const 环显式 `E-0060`。常量值和类型共用 package 限定查找，qualified path 后缀唯一；impl Event 先注册。库测试 **659 → 664 passed / 0 failed**（`sema` 53→57、`codegen` 39→40），check exit 0 / 3 条既有 warning；release build exit 0，e2e **6/6 PASS**；十一处变异均 exit 101 / 指定测试 FAILED，按字节 + SHA-256 + CRLF 复原后七条 control exit 0。tour 七连全 0，C11 **12512**、产物 **205001**；C 四链全 0，rt **32398/0**，IFBC **180/180 ×2**；conformance **85 = 79 Pass / 0 Fail / 6 Blocked，exit 1**。裁定 = **D-69**；实现提交 **`b149b21fc3cbc00f5dd96f4acc2439b358599b23`**。
 - [x] F53 **连携语句写在 `chain` 顶层把前端打成非终止（`infy check` 与 `infy fmt --check` 双双挂死）**（F12 轮的临时探针撞出来，探针已删；根因与定死见偏差 **D-54**）：
       `parser.rs` 的链体循环 `while !at(RBrace) && !at_end()` 只写 `if let Some(s) = self.stmt() { … }` ——
       **没有前进守卫**。`goto` / `start` / `start_flag` 是 §8.1 的**连携语句**，`stmt()` 没有这三条臂，
@@ -2435,6 +2443,12 @@
 > 基线 **656 → 659 passed / 0 failed**（`cli` 64→67）、check **exit 0 / 3 条既有 warning**；release e2e **12/12 PASS**、两处变异证红并复原、control 全绿；tour 七连全 0，rt **32398/0**，IFBC **180/180 ×2**；conformance **85 = 79/0/6，exit 1**。
 > 开工曾先误取 `prod-loop-99`，确认 RUNLOG 末行后立即释放，再取正确锁 `prod-loop-56`；没有删除他人锁。实现提交 **`d9a80b073a93eb5ba01e0aa07be6e6c8b73dd5a3`**。
 > 本轮不跳号；F51 已完成，下一任务为 F52。推送结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
+
+> **cron-57 轮收尾（2026-11-29）：F52 勾 `[x]`，下一任务 F54；F72/F73/F74 仍未修**。
+> 声明类型在注册阶段只解析一次，检查阶段复用；const 全部前置登记后定点求值，值和类型共用 package 限定查找；阶段 [8] 按同一 package 身份发射符号；impl Event 与 Fn 都先注册。
+> 基线 **659 → 664 passed / 0 failed**（`sema` 53→57、`codegen` 39→40）、check **exit 0 / 3 条既有 warning**；release e2e **6/6 PASS**、十一处变异证红并复原、七条 control 全绿；tour 七连全 0，rt **32398/0**，IFBC **180/180 ×2**；conformance **85 = 79/0/6，exit 1**。
+> 开工按 RUNLOG 取 `prod-loop-57`，脚本判为 RENEW/TAKE；日志显示 2026-11-28 22:49 有同名未收尾遗留锁，已确认无活跃会话后按超期遗留接手，未手动删除他人锁。实现提交 **`b149b21fc3cbc00f5dd96f4acc2439b358599b23`**。
+> 本轮不跳号；F53 已完成，下一任务为 F54。推送结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
 
 > **cron-55 轮收尾（2026-11-28）：F49 勾 `[x]`，下一任务 F50；F72 仍未修**。
 > F49 将诊断坐标与生成身份分离：源码 generation=0，derive 节点按文件序分配稳定非零身份，类型表与阶段 [8] 函数体配对均改用完整 Span；同一派生体的整型/字符串字面量各自读回类型，同坐标方法各自配对函数体。
