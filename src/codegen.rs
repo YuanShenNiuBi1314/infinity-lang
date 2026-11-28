@@ -23,7 +23,7 @@ use crate::ast::{
 };
 use crate::hir::{HirCrate, HirEntry, HirItem, Layout, Target};
 use crate::sema::{ChainInfo, ConstValue, Program, TestKind, Ty};
-use crate::span::{FileId, Sources};
+use crate::span::{FileId, Sources, Span};
 use crate::token::{IntLit, Lit, Punct};
 
 /// §7.2's built-in target set; anything else must be registered in `TOOLCHAIN.infy.toml`, else
@@ -309,14 +309,14 @@ impl<'a> Cg<'a> {
         sources: &'a Sources,
         cfg: &'a Config,
     ) -> Cg<'a> {
-        let mut spans: BTreeMap<FileId, Vec<(u32, &Item)>> = BTreeMap::new();
+        let mut spans: BTreeMap<FileId, Vec<(Span, &Item)>> = BTreeMap::new();
         for (id, _, pf) in files {
             let v = spans.entry(*id).or_default();
             for it in &pf.items {
-                v.push((it.span.start, it));
+                v.push((it.span, it));
                 if let ItemKind::Impl { items, .. } = &it.kind {
                     for method in items {
-                        v.push((method.span.start, method));
+                        v.push((method.span, method));
                     }
                 }
             }
@@ -324,8 +324,8 @@ impl<'a> Cg<'a> {
         let mut bodies: BTreeMap<usize, &'a Block> = BTreeMap::new();
         for (i, f) in prog.fns.iter().enumerate() {
             if let Some((_, it)) = spans.get(&f.file).and_then(|v| {
-                v.iter().find(|(start, it)| {
-                    *start == f.span.start
+                v.iter().find(|(span, it)| {
+                    *span == f.span
                         && match &it.kind {
                             ItemKind::Fn { .. } | ItemKind::Event { .. } => true,
                             _ => false,
@@ -4819,6 +4819,73 @@ mod tests {
             .join("\n");
         assert!(e.contains("§4.1") && e.contains("vtable"), "{e}");
         assert!(!e.contains("找不到") && !e.contains("E-0"), "{e}");
+    }
+
+    /// F49: derive methods share diagnostic coordinates, so pairing bodies by `start` alone
+    /// silently gives every generated method the first body. The generation is part of the key.
+    #[test]
+    fn impl_methods_with_shared_coordinates_pair_bodies_by_full_span() {
+        fn definition_body<'a>(text: &'a str, name: &str) -> &'a str {
+            let prefix = format!("uint32_t infy_p_{name}(");
+            let line = text
+                .lines()
+                .find(|line| line.starts_with(&prefix) && line.ends_with(" {"))
+                .unwrap_or_else(|| panic!("missing definition for {name}:\n{text}"));
+            let start = text.find(line).expect("definition line") + line.len();
+            text[start..].split_once("\n}").expect("definition end").0
+        }
+
+        let mut sources = Sources::default();
+        let f = sources.add(
+            "p/mod.infy".to_string(),
+            "package p\n\ntrait Pair {\n    fn first(&self) -> u32;\n    fn second(&self) -> u32;\n}\nstruct S;\nimpl Pair for S {\n    fn first(&self) -> u32 { 11u32 }\n    fn second(&self) -> u32 { 22u32 }\n}\n"
+                .to_string(),
+        );
+        let mut h = Handler::default();
+        let lexed = lexer::lex_file(&sources, f, &mut h);
+        let pf = parser::parse(&sources, f, &lexed, &mut h);
+        let mut files = vec![(f, "p".to_string(), pf)];
+        let mut prog = sema::check_files(&sources, &mut h, "t/p", &files, false, vec![], vec![]);
+        assert!(h.diags.iter().all(|d| !d.code.starts_with('E')), "{:?}", h.diags);
+        let hc = hir::lower(&prog, &hir::HirConfig::default());
+        assert!(hc.errors.is_empty(), "{:?}", hc.errors);
+
+        let host = files[0]
+            .2
+            .items
+            .iter()
+            .find_map(|item| match &item.kind {
+                ItemKind::Impl { .. } => Some(item.span),
+                _ => None,
+            })
+            .expect("impl item");
+        let mut generations = Vec::new();
+        if let ItemKind::Impl { items, .. } = &mut files[0].2.items.iter_mut().find(|item| matches!(item.kind, ItemKind::Impl { .. })).expect("impl item").kind {
+            for (idx, method) in items.iter_mut().enumerate() {
+                let span = host.with_generation(idx as u64 + 1);
+                method.span = span;
+                let name = method.name().to_string();
+                let info = prog
+                    .fns
+                    .iter_mut()
+                    .find(|info| info.name == name || info.name.ends_with(&format!("::{name}")))
+                    .expect("method FnInfo");
+                info.span = span;
+                generations.push(span);
+            }
+        }
+        assert_eq!(generations.len(), 2, "the fixture must have two methods");
+        assert_eq!(generations[0].file, generations[1].file);
+        assert_eq!(generations[0].start, generations[1].start);
+        assert_eq!(generations[0].end, generations[1].end);
+        assert_ne!(generations[0].generation, generations[1].generation);
+
+        let text = emit(&prog, &hc, &files, &sources, &Config::default())
+            .unwrap_or_else(|e| panic!("codegen refused: {:?}", e.iter().map(|e| e.render()).collect::<Vec<_>>()));
+        let first = definition_body(&text, "Pair::first");
+        let second = definition_body(&text, "Pair::second");
+        assert!(first.contains("return UINT32_C(11);") && !first.contains("UINT32_C(22)"), "{first}");
+        assert!(second.contains("return UINT32_C(22);") && !second.contains("UINT32_C(11)"), "{second}");
     }
 
     /// §7.6.1: a `;`-bodied declaration that no `#[link]` block claims has no wrapper, so calling it

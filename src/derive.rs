@@ -1632,6 +1632,503 @@ fn field_order(f: &Field) -> OrderDir {
     OrderDir::Asc
 }
 
+// ---------------------------------------------------------------- generated node identity
+
+struct GeneratedSpans {
+    next: u64,
+    #[cfg(test)]
+    visited: Vec<Span>,
+}
+
+impl GeneratedSpans {
+    fn new() -> GeneratedSpans {
+        GeneratedSpans {
+            next: 1,
+            #[cfg(test)]
+            visited: Vec::new(),
+        }
+    }
+
+    fn mark(&mut self, span: &mut Span) {
+        #[cfg(test)]
+        self.visited.push(*span);
+        *span = span.with_generation(self.next);
+        self.next += 1;
+    }
+
+    fn item(&mut self, item: &mut Item) {
+        self.mark(&mut item.span);
+        self.attrs(&mut item.attrs);
+        match &mut item.kind {
+            ItemKind::Event { sig, body } | ItemKind::Fn { sig, body } => {
+                self.sig(sig);
+                self.body(body);
+            }
+            ItemKind::Struct { generics, fields, tuple, where_preds, .. } => {
+                self.generics(generics);
+                self.fields(fields);
+                for (_, ty) in tuple {
+                    self.ty(ty);
+                }
+                self.where_preds(where_preds);
+            }
+            ItemKind::Enum { generics, variants, where_preds, .. } => {
+                self.generics(generics);
+                for variant in variants {
+                    self.variant(variant);
+                }
+                self.where_preds(where_preds);
+            }
+            ItemKind::Union { generics, fields, .. } => {
+                self.generics(generics);
+                self.fields(fields);
+            }
+            ItemKind::Trait { generics, items, .. } => {
+                self.generics(generics);
+                for item in items {
+                    self.item(item);
+                }
+            }
+            ItemKind::Impl { generics, trait_args, self_ty, items, .. } => {
+                self.generics(generics);
+                for ty in trait_args {
+                    self.ty(ty);
+                }
+                self.ty(self_ty);
+                for item in items {
+                    self.item(item);
+                }
+            }
+            ItemKind::TypeAlias { generics, ty, .. } => {
+                self.generics(generics);
+                self.ty(ty);
+            }
+            ItemKind::ExternBlock { decls, .. } => {
+                for item in decls {
+                    self.item(item);
+                }
+            }
+            ItemKind::Const { name_span, ty, init, .. } | ItemKind::Static { name_span, ty, init, .. } => {
+                self.mark(name_span);
+                if let Some(ty) = ty {
+                    self.ty(ty);
+                }
+                if let Some(init) = init {
+                    self.expr(init);
+                }
+            }
+            ItemKind::MacroRules { arms, .. } => {
+                for arm in arms {
+                    self.mark(&mut arm.span);
+                }
+            }
+            ItemKind::Chain { name_span, stmts, .. } => {
+                self.mark(name_span);
+                for stmt in stmts {
+                    self.stmt(stmt);
+                }
+            }
+            ItemKind::Mod { .. } => {}
+        }
+    }
+
+    fn attrs(&mut self, attrs: &mut [Attr]) {
+        for attr in attrs {
+            self.mark(&mut attr.span);
+            for arg in &mut attr.args {
+                self.mark(&mut arg.span);
+                if let Some(value) = &mut arg.value {
+                    match value {
+                        crate::ast::AttrValue::Expr(expr) => self.expr(expr),
+                        _ => {}
+                    }
+                }
+            }
+            for value in &mut attr.positional {
+                if let crate::ast::AttrValue::Expr(expr) = value {
+                    self.expr(expr);
+                }
+            }
+        }
+    }
+
+    fn fields(&mut self, fields: &mut [Field]) {
+        for field in fields {
+            self.mark(&mut field.span);
+            self.ty(&mut field.ty);
+            self.attrs(&mut field.attrs);
+        }
+    }
+
+    fn variant(&mut self, variant: &mut crate::ast::Variant) {
+        self.mark(&mut variant.span);
+        for (_, ty) in &mut variant.tuple {
+            self.ty(ty);
+        }
+        self.fields(&mut variant.struct_fields);
+        if let Some(disc) = &mut variant.disc {
+            self.mark(&mut disc.span);
+        }
+        self.attrs(&mut variant.attrs);
+    }
+
+    fn generics(&mut self, params: &mut [GenericParam]) {
+        for param in params {
+            self.mark(&mut param.span);
+            self.bounds(&mut param.bounds);
+            if let Some(default) = &mut param.default {
+                self.ty(default);
+            }
+        }
+    }
+
+    fn bounds(&mut self, bounds: &mut [Bound]) {
+        for bound in bounds {
+            self.mark(&mut bound.span);
+            for arg in &mut bound.args {
+                self.ty(arg);
+            }
+        }
+    }
+
+    fn where_preds(&mut self, preds: &mut [crate::ast::WherePred]) {
+        for pred in preds {
+            self.mark(&mut pred.span);
+            self.ty(&mut pred.ty);
+            self.bounds(&mut pred.bounds);
+        }
+    }
+
+    fn sig(&mut self, sig: &mut crate::ast::FnSig) {
+        self.mark(&mut sig.name_span);
+        self.generics(&mut sig.generics);
+        for param in &mut sig.params {
+            self.param(param);
+        }
+        if let Some(ret) = &mut sig.ret {
+            self.ty(ret);
+        }
+        self.where_preds(&mut sig.where_preds);
+        self.mark(&mut sig.span);
+    }
+
+    fn param(&mut self, param: &mut Param) {
+        self.mark(&mut param.span);
+        self.mark(&mut param.name_span);
+        self.ty(&mut param.ty);
+        if let Some(default) = &mut param.default {
+            self.expr(default);
+        }
+    }
+
+    fn ty(&mut self, ty: &mut Type) {
+        self.mark(&mut ty.span);
+        match &mut ty.kind {
+            TypeKind::Named { args, .. } => {
+                for arg in args {
+                    self.ty(arg);
+                }
+            }
+            TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } | TypeKind::Slice { inner } => self.ty(inner),
+            TypeKind::Array { inner, len } => {
+                self.ty(inner);
+                self.expr(len);
+            }
+            TypeKind::Dyn { bounds, .. } => self.bounds(bounds),
+            TypeKind::FnPtr { params, ret } => {
+                for param in params {
+                    self.ty(param);
+                }
+                if let Some(ret) = ret {
+                    self.ty(ret);
+                }
+            }
+            TypeKind::Tuple(items) => {
+                for item in items {
+                    self.ty(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn body(&mut self, body: &mut crate::ast::Body) {
+        match body {
+            crate::ast::Body::Block(block) => self.block(block),
+            crate::ast::Body::Embed(embed) => self.embed(embed),
+            crate::ast::Body::Foreign => {}
+        }
+    }
+
+    fn embed(&mut self, embed: &mut crate::ast::EmbedBlock) {
+        self.mark(&mut embed.lang_span);
+        for arg in &mut embed.args {
+            self.mark(&mut arg.span);
+            self.expr(&mut arg.value);
+        }
+        self.mark(&mut embed.body_span);
+        self.mark(&mut embed.span);
+    }
+
+    fn block(&mut self, block: &mut Block) {
+        self.mark(&mut block.span);
+        for stmt in &mut block.stmts {
+            self.stmt(stmt);
+        }
+        if let Some(tail) = &mut block.tail {
+            self.expr(tail);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &mut Stmt) {
+        self.mark(&mut stmt.span);
+        self.attrs(&mut stmt.attrs);
+        match &mut stmt.kind {
+            StmtKind::Let { name_span, ty, init, .. } => {
+                self.mark(name_span);
+                if let Some(ty) = ty {
+                    self.ty(ty);
+                }
+                if let Some(init) = init {
+                    self.expr(init);
+                }
+            }
+            StmtKind::Assign { target, value, .. } => {
+                self.expr(target);
+                self.expr(value);
+            }
+            StmtKind::Expr { expr, linkage } => {
+                self.expr(expr);
+                for block in linkage {
+                    self.linkage(block);
+                }
+            }
+            StmtKind::If { cond, then, else_ } => {
+                self.expr(cond);
+                self.block(then);
+                if let Some(else_) = else_ {
+                    self.else_branch(else_);
+                }
+            }
+            StmtKind::While { cond, body } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            StmtKind::Loop { body, .. } => self.block(body),
+            StmtKind::For { pat, iter, body, .. } => {
+                self.pat(pat);
+                self.expr(iter);
+                self.block(body);
+            }
+            StmtKind::Match { scrut, arms } => {
+                self.expr(scrut);
+                self.arms(arms);
+            }
+            StmtKind::Break { value, .. } | StmtKind::Return { value } => {
+                if let Some(value) = value {
+                    self.expr(value);
+                }
+            }
+            StmtKind::Unsafe(body) | StmtKind::Defer(body) => self.block(body),
+            StmtKind::ConstAssert { cond, .. } => self.expr(cond),
+            StmtKind::Label { name_span, .. } => self.mark(name_span),
+            StmtKind::NestedItem(item) => self.item(item),
+            _ => {}
+        }
+    }
+
+    fn linkage(&mut self, block: &mut crate::ast::LinkageBlock) {
+        self.mark(&mut block.span);
+        for stmt in &mut block.stmts {
+            match stmt {
+                crate::ast::LinkageStmt::Start { chain_span, .. } => self.mark(chain_span),
+                crate::ast::LinkageStmt::If { cond, then, else_ } => {
+                    self.expr(cond);
+                    for stmt in then {
+                        self.linkage_stmt(stmt);
+                    }
+                    if let Some(else_) = else_ {
+                        for stmt in else_ {
+                            self.linkage_stmt(stmt);
+                        }
+                    }
+                }
+                crate::ast::LinkageStmt::Plain(stmt) => self.stmt(stmt),
+                _ => {}
+            }
+        }
+    }
+
+    fn linkage_stmt(&mut self, stmt: &mut crate::ast::LinkageStmt) {
+        match stmt {
+            crate::ast::LinkageStmt::Start { chain_span, .. } => self.mark(chain_span),
+            crate::ast::LinkageStmt::If { cond, then, else_ } => {
+                self.expr(cond);
+                for stmt in then {
+                    self.linkage_stmt(stmt);
+                }
+                if let Some(else_) = else_ {
+                    for stmt in else_ {
+                        self.linkage_stmt(stmt);
+                    }
+                }
+            }
+            crate::ast::LinkageStmt::Plain(stmt) => self.stmt(stmt),
+            _ => {}
+        }
+    }
+
+    fn expr(&mut self, expr: &mut Expr) {
+        self.mark(&mut expr.span);
+        match &mut expr.kind {
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Deref { expr }
+            | ExprKind::Try { expr }
+            | ExprKind::Ref { expr, .. }
+            | ExprKind::Move { expr } => self.expr(expr),
+            ExprKind::Binary { lhs, rhs, .. } | ExprKind::Assign { target: lhs, value: rhs, .. } => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            ExprKind::Call { callee, args } => {
+                self.expr(callee);
+                self.call_args(args);
+            }
+            ExprKind::Method { recv, turbofish, args, .. } => {
+                self.expr(recv);
+                for ty in turbofish {
+                    self.ty(ty);
+                }
+                self.call_args(args);
+            }
+            ExprKind::Field { base, .. } => self.expr(base),
+            ExprKind::Index { base, index } => {
+                self.expr(base);
+                self.expr(index);
+            }
+            ExprKind::Tuple(items) | ExprKind::Array(items) => {
+                for item in items {
+                    self.expr(item);
+                }
+            }
+            ExprKind::ArrayRepeat { value, len } => {
+                self.expr(value);
+                self.expr(len);
+            }
+            ExprKind::StructLit { fields, rest, .. } => {
+                for (_, value) in fields {
+                    self.expr(value);
+                }
+                if let Some(rest) = rest {
+                    self.expr(rest);
+                }
+            }
+            ExprKind::If { cond, then, else_ } => {
+                self.expr(cond);
+                self.block(then);
+                if let Some(else_) = else_ {
+                    self.else_branch(else_);
+                }
+            }
+            ExprKind::Match { scrut, arms } => {
+                self.expr(scrut);
+                self.arms(arms);
+            }
+            ExprKind::Block(block) | ExprKind::Unsafe(block) => self.block(block),
+            ExprKind::Closure { params, ret, body, .. } => {
+                for (_, ty) in params {
+                    if let Some(ty) = ty {
+                        self.ty(ty);
+                    }
+                }
+                if let Some(ret) = ret {
+                    self.ty(ret);
+                }
+                self.block(body);
+            }
+            ExprKind::Cast { expr, ty } | ExprKind::Is { expr, ty } => {
+                self.expr(expr);
+                self.ty(ty);
+            }
+            ExprKind::Range { lo, hi, .. } => {
+                if let Some(lo) = lo {
+                    self.expr(lo);
+                }
+                if let Some(hi) = hi {
+                    self.expr(hi);
+                }
+            }
+            ExprKind::Embed(embed) => self.embed(embed),
+            _ => {}
+        }
+    }
+
+    fn call_args(&mut self, args: &mut [crate::ast::CallArg]) {
+        for arg in args {
+            self.mark(&mut arg.span);
+            self.expr(&mut arg.expr);
+        }
+    }
+
+    fn else_branch(&mut self, else_: &mut ElseBranch) {
+        match else_ {
+            ElseBranch::Block(block) => self.block(block),
+            ElseBranch::If(stmt) => self.stmt(stmt),
+        }
+    }
+
+    fn arms(&mut self, arms: &mut [MatchArm]) {
+        for arm in arms {
+            self.mark(&mut arm.span);
+            self.pat(&mut arm.pat);
+            if let Some(guard) = &mut arm.guard {
+                self.expr(guard);
+            }
+            match &mut arm.body {
+                ArmBody::Expr(expr) => self.expr(expr),
+                ArmBody::Block(block) => self.block(block),
+            }
+        }
+    }
+
+    fn pat(&mut self, pat: &mut Pat) {
+        self.mark(&mut pat.span);
+        match &mut pat.kind {
+            crate::ast::PatKind::Binding { sub, .. } => {
+                if let Some(sub) = sub {
+                    self.pat(sub);
+                }
+            }
+            crate::ast::PatKind::Constructor { args, fields, .. } => {
+                for arg in args {
+                    self.pat(arg);
+                }
+                for (_, field) in fields {
+                    self.pat(field);
+                }
+            }
+            crate::ast::PatKind::Tuple(items) | crate::ast::PatKind::Or(items) | crate::ast::PatKind::Exclude(items) => {
+                for item in items {
+                    self.pat(item);
+                }
+            }
+            crate::ast::PatKind::Slice(items, rest) => {
+                for item in items {
+                    self.pat(item);
+                }
+                if let Some(rest) = rest {
+                    self.pat(rest);
+                }
+            }
+            crate::ast::PatKind::Range { lo, hi, .. } => {
+                self.pat(lo);
+                self.pat(hi);
+            }
+            _ => {}
+        }
+    }
+}
+
 // ---------------------------------------------------------------- expand_derives (§6.7)
 
 /// Stage [2] derive expansion: validates every `#[derive]` against the §6.7 rules, generates the
@@ -1642,6 +2139,7 @@ fn field_order(f: &Field) -> OrderDir {
 pub fn expand_derives(files: &mut BTreeMap<FileId, ParsedFile>, handler: &mut Handler) -> usize {
     let ctx = PackageCtx::new(files);
     let mut total = 0usize;
+    let mut generated_spans = GeneratedSpans::new();
     let fids: Vec<FileId> = files.keys().cloned().collect();
     for fid in fids {
         let mut inserts: Vec<(usize, Vec<Item>)> = Vec::new();
@@ -1670,6 +2168,9 @@ pub fn expand_derives(files: &mut BTreeMap<FileId, ParsedFile>, handler: &mut Ha
                 }
             }
             if !generated.is_empty() {
+                for item in &mut generated {
+                    generated_spans.item(item);
+                }
                 inserts.push((idx, generated));
             }
         }
@@ -2935,6 +3436,48 @@ fn caller() {
     }
 
     // ---------------------------------------------------------------- expand_derives returns count
+
+    fn generated_span_audit(input: &[(&str, &str)]) -> Vec<Span> {
+        let (_sources, mut files, mut h) = harness(input);
+        let source_spans: BTreeSet<Span> = files.values().flat_map(|p| p.items.iter().map(|i| i.span)).collect();
+        let source_count: usize = files.values().map(|p| p.items.len()).sum();
+        let generated_count = expand_derives(&mut files, &mut h);
+        assert!(codes(&h).is_empty(), "{:?}", codes(&h));
+        assert_eq!(files.values().map(|p| p.items.len()).sum::<usize>(), source_count + generated_count);
+        for pf in files.values() {
+            for item in &pf.items {
+                assert_eq!(item.span.generation == 0, source_spans.contains(&item.span));
+            }
+        }
+        let mut audit = GeneratedSpans::new();
+        for pf in files.values_mut() {
+            for item in &mut pf.items {
+                if item.span.generation != 0 {
+                    audit.item(item);
+                }
+            }
+        }
+        audit.visited
+    }
+
+    #[test]
+    fn generated_node_generations_are_unique_and_deterministic_across_files() {
+        let input = [
+            ("m/a.infy", "\n#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, HasField)]\nstruct A { a: u32, b: bool }\n"),
+            ("m/b.infy", "\n#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, HasField)]\nenum B { X, Y(u32) }\n"),
+        ];
+        let first = generated_span_audit(&input);
+        let second = generated_span_audit(&input);
+        assert!(!first.is_empty());
+        assert_eq!(first, second, "generation assignment must be deterministic");
+        let mut generations: Vec<u64> = first.iter().map(|s| s.generation).collect();
+        assert!(generations.iter().all(|&g| g != 0));
+        generations.sort_unstable();
+        generations.dedup();
+        assert_eq!(generations, (1..=first.len() as u64).collect::<Vec<_>>());
+        assert!(first.iter().any(|s| s.file == 0));
+        assert!(first.iter().any(|s| s.file == 1));
+    }
 
     #[test]
     fn expand_derives_counts_generated_impls_across_files() {

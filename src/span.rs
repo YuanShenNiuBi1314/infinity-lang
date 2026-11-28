@@ -13,22 +13,29 @@ pub struct Span {
     pub file: FileId,
     pub start: u32,
     pub end: u32,
+    /// Zero for source nodes; derive expansion assigns a stable non-zero identity to each generated node.
+    pub generation: u64,
 }
 
 impl Span {
     pub fn new(file: FileId, start: u32, end: u32) -> Span {
-        Span { file, start, end }
+        Span { file, start, end, generation: 0 }
+    }
+    pub fn with_generation(self, generation: u64) -> Span {
+        Span { generation, ..self }
     }
     pub fn merge(self, other: Span) -> Span {
         debug_assert_eq!(self.file, other.file);
+        debug_assert_eq!(self.generation, other.generation);
         Span {
             file: self.file,
             start: self.start.min(other.start),
             end: self.end.max(other.end),
+            generation: self.generation,
         }
     }
     pub fn empty_at(file: FileId, at: u32) -> Span {
-        Span { file, start: at, end: at }
+        Span { file, start: at, end: at, generation: 0 }
     }
 }
 

@@ -265,7 +265,7 @@ pub struct Program {
     /// itself needs no entry — §5.2 makes it a mandatory dependency and §5.3 step 2 a built-in
     /// virtual module, so `std.<pkg>.<item>` resolves in every file without an import.
     pub std_ns: BTreeMap<(FileId, String), String>,
-    pub ty_of: HashMap<(u32, u32, u32), Ty>,
+    pub ty_of: HashMap<Span, Ty>,
     pub entry: Option<EntryPoint>,
     pub package_order: Vec<String>,
     pub struct_of_trait_method: BTreeMap<(String, String), usize>,
@@ -316,10 +316,10 @@ impl Program {
     }
 
     pub fn set_ty(&mut self, span: Span, ty: Ty) {
-        self.ty_of.insert((span.file, span.start, span.end), ty);
+        self.ty_of.insert(span, ty);
     }
     pub fn ty(&self, span: Span) -> Option<&Ty> {
-        self.ty_of.get(&(span.file, span.start, span.end))
+        self.ty_of.get(&span)
     }
 }
 
@@ -3220,16 +3220,11 @@ mod tests {
         clean(&format!("{FNS}fn f() {{ take_u8(200); take_i32(1); }}"));
     }
 
-    /// F9: a `derive`-generated body *is* checked here (expansion is stage [2], before [4]), so the
-    /// two dedicated integer-literal arms this round deleted were reachable in principle. Reading
-    /// them closer showed they could never be trusted: every node `derive` builds carries the
-    /// **host item's** span, while `Program::ty_of` is keyed by `(file, start, end)` — the generated `return 2;` and
-    /// the generated `"a"` therefore share one key, and only the node stage [4] visited last owns
-    /// the entry that stage [8] reads back through `prog.ty(e.span)`. That collision is BACKLOG F49.
-    /// What this locks is the half F9 owns: the generated literal arrives as the single shape, and
-    /// the two nodes really do land on one key.
+    /// F49: generated nodes keep the host item's diagnostic coordinates, but a stable non-zero
+    /// generation distinguishes their type-table entries. Both literals therefore survive stage [4]
+    /// even though `Program::ty_of` is keyed by the complete `Span`.
     #[test]
-    fn a_derived_body_reaches_stage_4_on_one_shared_span() {
+    fn derived_literals_keep_distinct_types_on_the_same_source_range() {
         let mut sources = Sources::default();
         let f = sources.add(
             "p/mod.infy".to_string(),
@@ -3277,14 +3272,19 @@ mod tests {
             other => panic!("a derived literal must use the parser's shape, got {other:?}"),
         }
         assert!(matches!(&str_e.kind, ExprKind::Lit(Lit::Str(s)) if s == "a"));
-        assert_eq!(int_e.span, host_span, "derive stamps the host item's span on every node (F49)");
-        assert_eq!(str_e.span, host_span, "…so two different literals collide in `ty_of` (F49)");
-        let got_int = prog.ty(int_e.span).map(|t| t.text().to_string());
-        let got_str = prog.ty(str_e.span).map(|t| t.text().to_string());
-        assert_eq!(
-            got_int, got_str,
-            "one key cannot carry two types, so whichever node came last owns the entry (F49)"
-        );
+        assert_ne!(int_e.span, str_e.span);
+        assert_eq!(int_e.span.file, host_span.file);
+        assert_eq!(int_e.span.start, host_span.start);
+        assert_eq!(int_e.span.end, host_span.end);
+        assert_eq!(str_e.span.file, host_span.file);
+        assert_eq!(str_e.span.start, host_span.start);
+        assert_eq!(str_e.span.end, host_span.end);
+        assert_ne!(int_e.span.generation, 0);
+        assert_ne!(str_e.span.generation, 0);
+        assert_eq!(sources.line_col(int_e.span), sources.line_col(host_span));
+        assert_eq!(sources.line_col(str_e.span), sources.line_col(host_span));
+        assert!(matches!(prog.ty(int_e.span), Some(Ty::IntLit)));
+        assert!(matches!(prog.ty(str_e.span), Some(Ty::Str)));
     }
 
     /// §2.8: the literal suffix set is closed. An unknown suffix must never be silently accepted;
