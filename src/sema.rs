@@ -359,6 +359,7 @@ pub struct Checker<'a> {
     /// is on the block, so its declarations inherit it).
     cur_link_unit: Option<String>,
     collecting: bool,
+    expected_ty: Option<Ty>,
 }
 
 impl<'a> Checker<'a> {
@@ -368,7 +369,7 @@ impl<'a> Checker<'a> {
             scopes: vec![Vec::new()], ret_ty: Ty::Unit, in_chain: false, in_defer: false,
             chain_nodes: Vec::new(), cur_node: 0, cur_chain: None, closure_counter: 0, manifest_module: module.to_string(), in_unsafe: false,
             a_track_declared: false, b_track_versions: Vec::new(), link_unit_names: Vec::new(),
-            cur_link_unit: None, collecting: false,
+            cur_link_unit: None, collecting: false, expected_ty: None,
         }
     }
 
@@ -614,7 +615,22 @@ impl<'a> Checker<'a> {
     }
 
     fn const_value(&self, name: &str, owner: Option<&str>) -> Option<ConstValue> {
-        self.prog.consts.get(self.const_index(name, owner)?)?.value
+        if let Some(idx) = self.const_index(name, owner) {
+            if let Some(c) = self.prog.consts.get(idx) {
+                return c.value;
+            }
+        }
+        let s = if let Some(owner) = owner {
+            let owner = owner.replace("::", "/");
+            let suffix = format!("/{owner}");
+            let mut matches = self.prog.statics.iter().filter(|s| s.name == name && (s.package == owner || s.package.ends_with(&suffix)));
+            let first = matches.next()?;
+            if matches.next().is_some() { return None; }
+            first
+        } else {
+            self.prog.statics.iter().find(|s| s.name == name && s.package == self.package)?
+        };
+        s.value
     }
 
     fn const_binop(&mut self, op: crate::token::Punct, a: ConstValue, b: ConstValue, span: Span) -> Option<ConstValue> {
@@ -726,17 +742,23 @@ impl<'a> Checker<'a> {
             self.file = *file;
             self.package = package.clone();
             for it in &pf.items {
-                if let ItemKind::Const { name, ty, init, .. } = &it.kind {
+                if let ItemKind::Const { ty, .. } = &it.kind {
                     let t = match ty {
                         Some(t) => self.ty_from_ast(t, &BTreeSet::new()),
                         None => Ty::Invalid,
                     };
-                    if let Some(e) = init {
-                        self.check_int_in_ctx(e, &Ty::IntLit, &t, name.as_str());
-                    }
                     if let Some(c) = self.prog.consts.iter_mut().find(|c| c.file == *file && c.span == it.span) {
                         c.ty = t;
                     }
+                }
+                if let ItemKind::Static { name, ty, is_mut, .. } = &it.kind {
+                    let t = match ty {
+                        Some(t) => self.ty_from_ast(t, &BTreeSet::new()),
+                        None => Ty::Invalid,
+                    };
+                    let idx = self.prog.statics.len();
+                    self.prog.statics.push(ConstInfo { name: name.clone(), package: package.to_string(), ty: t, value: None, file: it.span.file, span: it.span, is_mut: *is_mut });
+                    self.prog.by_path.insert((package.to_string(), name.clone()), ResolvedItem::Static(idx));
                 }
             }
         }
@@ -747,7 +769,59 @@ impl<'a> Checker<'a> {
                 self.collect_item(it, package);
             }
         }
+        self.evaluate_statics(files);
+        self.check_initializers(files);
         self.collecting = false;
+    }
+
+    fn evaluate_statics(&mut self, files: &[(FileId, String, ParsedFile)]) {
+        let mut pending: Vec<(usize, &Expr)> = files.iter().flat_map(|(_, _, pf)| &pf.items).filter_map(|it| match &it.kind {
+            ItemKind::Static { init: Some(init), .. } => Some((it.span, init)),
+            _ => None,
+        }).map(|(span, init)| {
+            let idx = self.prog.statics.iter().position(|s| s.span == span).expect("declared static");
+            (idx, init)
+        }).collect();
+        loop {
+            let mut waiting = Vec::new();
+            let mut progress = false;
+            for (idx, init) in pending {
+                self.package = self.prog.statics[idx].package.clone();
+                self.file = self.prog.statics[idx].file;
+                let before = self.h.diags.len();
+                if let Some(value) = self.const_eval(init) {
+                    self.prog.statics[idx].value = Some(value);
+                    progress = true;
+                } else if self.h.diags.len() == before {
+                    waiting.push((idx, init));
+                }
+            }
+            pending = waiting;
+            if pending.is_empty() || !progress {
+                break;
+            }
+        }
+    }
+
+    fn check_initializers(&mut self, files: &[(FileId, String, ParsedFile)]) {
+        for (file, package, pf) in files {
+            self.file = *file;
+            self.package = package.clone();
+            for it in &pf.items {
+                let (name, ty, init) = match &it.kind {
+                    ItemKind::Const { name, ty, init, .. } => (name, ty.as_ref().and_then(|_| self.prog.consts.iter().find(|c| c.file == *file && c.span == it.span).map(|c| c.ty.clone())), init),
+                    ItemKind::Static { name, ty, init, .. } => (name, ty.as_ref().and_then(|_| self.prog.statics.iter().find(|s| s.file == *file && s.span == it.span).map(|s| s.ty.clone())), init),
+                    _ => continue,
+                };
+                let Some(init) = init else { continue };
+                let want = ty.unwrap_or(Ty::Invalid);
+                let got = self.check_expr_in_ctx(init, &want);
+                self.check_int_in_ctx(init, &got, &want, name);
+                if !self.type_compatible(&want, &got) && !matches!(got, Ty::Invalid) {
+                    self.emit("E-0110", init.span, format!("初值类型不匹配：声明 {}，实际 {}", want.text(), got.text()), name, Some("§4.2：声明与初值必须类型兼容，求值成功不能替代类型检查".into()), Some("显式 `as` 转换，或修正声明".into()));
+                }
+            }
+        }
     }
 
     fn declare_const(&mut self, it: &Item, package: &str) {
@@ -871,17 +945,7 @@ impl<'a> Checker<'a> {
                 }
             }
             ItemKind::Const { .. } => {}
-            ItemKind::Static { name, ty, init, is_mut, .. } => {
-                let generics = BTreeSet::new();
-                let t = match ty { Some(t) => self.ty_from_ast(t, &generics), None => Ty::Invalid };
-                if let Some(e) = init {
-                    self.check_int_in_ctx(e, &Ty::IntLit, &t, name.as_str());
-                }
-                let value = init.as_ref().and_then(|e| self.const_eval(e));
-                let idx = self.prog.statics.len();
-                self.prog.statics.push(ConstInfo { name: name.clone(), package: package.to_string(), ty: t, value, file: span.file, span, is_mut: *is_mut });
-                self.prog.by_path.insert((package.to_string(), name.clone()), ResolvedItem::Static(idx));
-            }
+            ItemKind::Static { .. } => {}
             ItemKind::TypeAlias { name, ty, .. } => {
                 let generics = BTreeSet::new();
                 let t = self.ty_from_ast(ty, &generics);
@@ -1182,7 +1246,7 @@ impl<'a> Checker<'a> {
             self.declare(&param.name, ty.clone(), param.mutable);
         }
         match body {
-            Body::Block(b) => self.check_block(b),
+            Body::Block(b) => self.check_block_inner(b, Some(self.ret_ty.clone())),
             Body::Embed(e) => self.check_embed(e, it),
             Body::Foreign => {
                 // §3.3: `;` means A-track extern or host-provided event. Only *top-level* items
@@ -1260,6 +1324,10 @@ impl<'a> Checker<'a> {
             None => return,
         };
         if !int_value_fits(p, v) {
+            let pos = self.pos(e.span);
+            if self.h.diags.iter().any(|d| d.code == "E-0042" && d.file == e.span.file && d.pos == pos) {
+                return;
+            }
             self.emit("E-0042", e.span, format!("字面量超出可表示范围：{}（目标类型 {}）", v, p.text()), site, Some("§2.8：不回绕、不饱和；§4.13 让无后缀字面量取上下文类型".into()), Some(format!("换个落得进 {} 的值，或把目标类型换宽", p.text())));
         }
     }
@@ -1301,15 +1369,19 @@ impl<'a> Checker<'a> {
     }
 
     pub fn check_block(&mut self, b: &Block) {
+        self.check_block_inner(b, None);
+    }
+
+    fn check_block_inner(&mut self, b: &Block, expected: Option<Ty>) {
         self.push_scope();
         for s in &b.stmts {
             self.check_stmt(s);
         }
-        // The tail expression is part of the same block, so it is evaluated BEFORE the scope is
-        // popped — otherwise bindings introduced by the block's statements (`let v = f()?;`) would
-        // not be visible in the block's own value expression.
         if let Some(t) = &b.tail {
-            let _ = self.check_expr(t);
+            match expected {
+                Some(want) => { let _ = self.check_expr_in_ctx(t, &want); }
+                None => { let _ = self.check_expr(t); }
+            }
         }
         self.pop_scope();
     }
@@ -1320,7 +1392,10 @@ impl<'a> Checker<'a> {
                 let declared = ty.as_ref().map(|t| self.ty_from_ast(t, &BTreeSet::new()));
                 let actual = match init {
                     Some(e) => {
-                        let t = self.check_expr(e);
+                        let t = match &declared {
+                            Some(want) => self.check_expr_in_ctx(e, want),
+                            None => self.check_expr(e),
+                        };
                         if let Some(d) = &declared {
                             if !self.type_compatible(d, &t) && !matches!(t, Ty::Invalid) {
                                 self.emit("E-0110", e.span, format!("绑定类型不匹配：声明 {}，实际 {}", d.text(), t.text()), name, Some("§4.2 无隐式转换（UB-001）".into()), Some("显式 `as`，或修正声明".into()));
@@ -1357,8 +1432,8 @@ impl<'a> Checker<'a> {
                 let _ = name_span;
             }
             StmtKind::Assign { target, op, value } => {
-                let vt = self.check_expr(value);
                 let tt = self.check_place(target);
+                let vt = if matches!(tt, Ty::Invalid) { self.check_expr(value) } else { self.check_expr_in_ctx(value, &tt) };
                 if !self.type_compatible(&tt, &vt) && !matches!(vt, Ty::Invalid) && !matches!(tt, Ty::Invalid) {
                     self.emit("E-0110", value.span, format!("赋值类型不匹配：左值 {}，右值 {}", tt.text(), vt.text()), "赋值", Some("§4.2 无隐式转换".into()), None);
                 }
@@ -1421,7 +1496,7 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Match { scrut, arms } => {
                 let st = self.check_expr(scrut);
-                self.check_match(arms, &st, s.span);
+                self.check_match(arms, &st, s.span, None);
             }
             StmtKind::Unsafe(b) => {
                 // §4.7.5: every unsafe block must be followed by `// infy-safety:` — W-1030.
@@ -1447,7 +1522,12 @@ impl<'a> Checker<'a> {
                     self.emit("E-0074", s.span, "defer 内非法控制流", "defer 块不得改变退出流", Some("§3.13：defer 的执行时机已定".into()), None);
                 }
                 if let Some(v) = value {
-                    let t = self.check_expr(v);
+                    let t = if matches!(&s.kind, StmtKind::Return { .. }) {
+                        let want = self.ret_ty.clone();
+                        self.check_expr_in_ctx(v, &want)
+                    } else {
+                        self.check_expr(v)
+                    };
                     if matches!(&s.kind, StmtKind::Return { .. }) {
                         self.coerce_return(&t, v.span, "return", Some(v));
                     }
@@ -1542,7 +1622,7 @@ impl<'a> Checker<'a> {
     }
 
     /// §3.12: exhaustiveness + reachability + or-pattern binding consistency.
-    fn check_match(&mut self, arms: &[MatchArm], scrut: &Ty, span: Span) {
+    fn check_match(&mut self, arms: &[MatchArm], scrut: &Ty, span: Span, expected: Option<Ty>) {
         for a in arms {
             self.push_scope();
             self.bind_pat(&a.pat, scrut.clone());
@@ -1553,8 +1633,13 @@ impl<'a> Checker<'a> {
                 }
             }
             match &a.body {
-                ArmBody::Expr(e) => { let _ = self.check_expr(e); }
-                ArmBody::Block(b) => self.check_block(b),
+                ArmBody::Expr(e) => {
+                    match &expected {
+                        Some(want) => { let _ = self.check_expr_in_ctx(e, want); }
+                        None => { let _ = self.check_expr(e); }
+                    }
+                }
+                ArmBody::Block(b) => self.check_block_inner(b, expected.clone()),
             }
             self.pop_scope();
             // §3.12 or-pattern binding sets must be identical
@@ -1607,6 +1692,13 @@ impl<'a> Checker<'a> {
     }
 
     fn bind_pat(&mut self, p: &Pat, ty: Ty) {
+        if let PatKind::Lit(Lit::Int(i)) = &p.kind {
+            let got = self.int_lit_ty(i, p.span, false);
+            self.check_int_in_ctx(&Expr::new(ExprKind::Lit(Lit::Int(i.clone())), p.span), &got, &ty, "模式字面量");
+            if !self.type_compatible(&ty, &got) && !matches!(got, Ty::Invalid) {
+                self.emit("E-0110", p.span, format!("模式字面量类型不匹配：期望 {}，实际 {}", ty.text(), got.text()), "模式", Some("§3.12 字面量按 §4.4 与 scrutinee 比较；§4.2 禁止隐式转换".into()), Some("换成与 scrutinee 同类型的字面量".into()));
+            }
+        }
         match &p.kind {
             PatKind::Binding { name, .. } => self.declare(name, ty, false),
             PatKind::Tuple(v) => {
@@ -1733,7 +1825,19 @@ impl<'a> Checker<'a> {
     /// Stage [4] for one expression: infer its type, enforce the §2.7/§2.8/§4.2/§4.4/§4.11/§4.14
     /// rules that are decidable here, and record the result so `codegen` never re-derives it.
     pub fn check_expr(&mut self, e: &Expr) -> Ty {
+        let expected = self.expected_ty.take();
         let ty = self.check_expr_inner(e);
+        self.expected_ty = expected;
+        if !matches!(ty, Ty::Invalid) {
+            self.prog.set_ty(e.span, ty.clone());
+        }
+        ty
+    }
+
+    fn check_expr_in_ctx(&mut self, e: &Expr, want: &Ty) -> Ty {
+        let expected = self.expected_ty.replace(want.clone());
+        let ty = self.check_expr_inner(e);
+        self.expected_ty = expected;
         if !matches!(ty, Ty::Invalid) {
             self.prog.set_ty(e.span, ty.clone());
         }
@@ -1744,7 +1848,7 @@ impl<'a> Checker<'a> {
         use crate::token::Punct;
         match &e.kind {
             ExprKind::Lit(l) => match l {
-                Lit::Int(i) => self.int_lit_ty(i, e.span),
+                Lit::Int(i) => self.int_lit_ty(i, e.span, false),
                 Lit::Float(f) => Ty::Prim(if f.suffix.as_deref() == Some("f32") { Prim::F32 } else { Prim::F64 }),
                 Lit::Str(_) | Lit::Cord(_) => Ty::Str,
                 Lit::ByteStr(_) => Ty::Vec { inner: Box::new(Ty::Prim(Prim::U8)) },
@@ -1804,7 +1908,19 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Path(segs) => self.check_path(e, segs),
             ExprKind::Unary { op, expr } => {
-                let t = self.check_expr(expr);
+                let t = if matches!(op, Punct::Minus) {
+                    if let ExprKind::Lit(Lit::Int(i)) = &expr.kind {
+                        let ty = self.int_lit_ty(i, expr.span, true);
+                        if !matches!(ty, Ty::Invalid) {
+                            self.prog.set_ty(expr.span, ty.clone());
+                        }
+                        ty
+                    } else {
+                        self.check_expr(expr)
+                    }
+                } else {
+                    self.check_expr(expr)
+                };
                 match op {
                     Punct::Minus | Punct::Star => {
                         if matches!(op, Punct::Star) {
@@ -1831,7 +1947,12 @@ impl<'a> Checker<'a> {
                             // minus over one is still an unsuffixed literal — §2.8's range rule then
                             // runs against the context (`check_int_in_ctx`). Reporting `E-0110` here
                             // was BACKLOG F13: `fn g() -> i32 { -128 }` could not be written at all.
-                            Ty::IntLit => t,
+                            Ty::IntLit => {
+                                if let Some(want) = self.expected_ty.clone() {
+                                    self.check_int_in_ctx(e, &t, &want, "字面量");
+                                }
+                                t
+                            }
                             Ty::Invalid => Ty::Invalid,
                             other => {
                                 self.emit("E-0110", e.span, "一元负号作用于非数值类型", format!("{}", other.text()), Some("§4.4：无隐式转换".into()), None);
@@ -1864,8 +1985,8 @@ impl<'a> Checker<'a> {
                 self.binop_ty(*op, &l, &r, e.span)
             }
             ExprKind::Assign { target, op, value } => {
-                let vt = self.check_expr(value);
                 let tt = self.check_place(target);
+                let vt = if matches!(tt, Ty::Invalid) { self.check_expr(value) } else { self.check_expr_in_ctx(value, &tt) };
                 if !self.type_compatible(&tt, &vt) && !matches!(vt, Ty::Invalid) && !matches!(tt, Ty::Invalid) {
                     self.emit("E-0110", value.span, format!("赋值类型不匹配：左值 {}，右值 {}", tt.text(), vt.text()), "赋值", Some("§4.2：无隐式数字转换（UB-001）".into()), Some("显式 `as`".into()));
                 }
@@ -2006,7 +2127,11 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Tuple(v) => {
-                let ts: Vec<Ty> = v.iter().map(|x| self.check_expr(x)).collect();
+                let expected = match &self.expected_ty { Some(Ty::Tuple(ts)) => Some(ts.clone()), _ => None };
+                let ts: Vec<Ty> = v.iter().enumerate().map(|(idx, x)| match expected.as_ref().and_then(|ts| ts.get(idx)) {
+                    Some(want) => self.check_expr_in_ctx(x, want),
+                    None => self.check_expr(x),
+                }).collect();
                 if ts.is_empty() {
                     Ty::Unit
                 } else {
@@ -2014,9 +2139,15 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Array(v) => {
-                let mut inner: Option<Ty> = None;
+                let mut inner: Option<Ty> = match &self.expected_ty {
+                    Some(Ty::Array { inner, .. }) => Some((**inner).clone()),
+                    _ => None,
+                };
                 for x in v {
-                    let t = self.check_expr(x);
+                    let t = match &inner {
+                        Some(want) => self.check_expr_in_ctx(x, want),
+                        None => self.check_expr(x),
+                    };
                     match &inner {
                         Some(i) => {
                             if !self.type_compatible(i, &t) && !matches!(t, Ty::Invalid) {
@@ -2046,7 +2177,11 @@ impl<'a> Checker<'a> {
                 let tn = path.last().cloned().unwrap_or_default();
                 let si = self.prog.struct_by_name(&tn);
                 for (fname, v) in fields {
-                    let vt = self.check_expr(v);
+                    let field_ty = si.and_then(|si| self.prog.structs[si].fields.iter().find(|(n, _, _)| n == fname).map(|(_, ty, _)| ty.clone()));
+                    let vt = match &field_ty {
+                        Some(want) => self.check_expr_in_ctx(v, want),
+                        None => self.check_expr(v),
+                    };
                     if let Some(si) = si {
                         match self.prog.structs[si].fields.iter().find(|(n, _, _)| n == fname) {
                             Some((_, ty, _)) => {
@@ -2084,9 +2219,10 @@ impl<'a> Checker<'a> {
                 if !matches!(ct, Ty::Bool) && !matches!(ct, Ty::Invalid) {
                     self.emit("E-0110", cond.span, "if 条件必须是 bool", format!("{}", ct.text()), Some("P5：无隐式真值判断".into()), None);
                 }
-                self.check_block(then);
+                let expected = self.expected_ty.clone();
+                self.check_block_inner(then, expected.clone());
                 match else_.as_deref() {
-                    Some(ElseBranch::Block(b)) => self.check_block(b),
+                    Some(ElseBranch::Block(b)) => self.check_block_inner(b, expected),
                     Some(ElseBranch::If(s)) => self.check_stmt(s),
                     None => {}
                 }
@@ -2094,24 +2230,31 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Match { scrut, arms } => {
                 let st = self.check_expr(scrut);
-                self.check_match(arms, &st, e.span);
+                let expected = self.expected_ty.clone();
+                self.check_match(arms, &st, e.span, expected);
                 arms.first().and_then(|a| match &a.body {
                     ArmBody::Expr(e) => self.prog.ty(e.span).cloned(),
                     ArmBody::Block(b) => b.tail.as_ref().and_then(|t| self.prog.ty(t.span).cloned()),
                 }).unwrap_or(Ty::Unit)
             }
             ExprKind::Block(b) => {
-                self.check_block(b);
+                let expected = self.expected_ty.clone();
+                self.check_block_inner(b, expected);
                 b.tail.as_ref().and_then(|t| self.prog.ty(t.span).cloned()).unwrap_or(Ty::Unit)
             }
             ExprKind::Unsafe(b) => {
                 let saved = std::mem::replace(&mut self.in_unsafe, true);
-                self.check_block(b);
+                let expected = self.expected_ty.clone();
+                self.check_block_inner(b, expected);
                 self.in_unsafe = saved;
                 b.tail.as_ref().and_then(|t| self.prog.ty(t.span).cloned()).unwrap_or(Ty::Unit)
             }
             ExprKind::Ref { expr, mutable, .. } => {
-                let t = self.check_expr(expr);
+                let expected = self.expected_ty.clone();
+                let t = match expected {
+                    Some(Ty::Ref { inner, .. }) => self.check_expr_in_ctx(expr, &inner),
+                    _ => self.check_expr(expr),
+                };
                 // §4.3: taking `&mut` of an immutable `let` binding is E-0120.
                 if *mutable {
                     if let ExprKind::Ident(n) = &expr.kind {
@@ -2264,7 +2407,7 @@ impl<'a> Checker<'a> {
     }
 
     /// §2.8: literal range rules. Compile-time only — no wraparound, no saturation (§4.4).
-    fn int_lit_ty(&mut self, i: &IntLit, span: Span) -> Ty {
+    fn int_lit_ty(&mut self, i: &IntLit, span: Span, negated: bool) -> Ty {
         if let Some(suf) = &i.suffix {
             let p = match suf.as_str() {
                 "u8" => Prim::U8, "u16" => Prim::U16, "u32" => Prim::U32, "u64" => Prim::U64, "u128" => Prim::U128,
@@ -2281,8 +2424,13 @@ impl<'a> Checker<'a> {
                 let fits = match p {
                     Prim::U8 => v <= u8::MAX as u128, Prim::U16 => v <= u16::MAX as u128, Prim::U32 => v <= u32::MAX as u128,
                     Prim::U64 => v <= u64::MAX as u128, Prim::U128 => true,
-                    Prim::I8 => v <= 128, Prim::I16 => v <= 32768, Prim::I32 => v <= 2147483648, Prim::I64 => v <= 9223372036854775808,
-                    Prim::I128 | Prim::Usize | Prim::Isize => true,
+                    Prim::I8 => v <= if negated { 128 } else { i8::MAX as u128 },
+                    Prim::I16 => v <= if negated { 32768 } else { i16::MAX as u128 },
+                    Prim::I32 => v <= if negated { 2147483648 } else { i32::MAX as u128 },
+                    Prim::I64 => v <= if negated { 9223372036854775808 } else { i64::MAX as u128 },
+                    Prim::I128 => v <= if negated { 1u128 << 127 } else { i128::MAX as u128 },
+                    Prim::Usize => true,
+                    Prim::Isize => v <= if negated { 1u128 << 63 } else { i64::MAX as u128 },
                     Prim::F32 | Prim::F64 => true,
                     _ => false,
                 };
@@ -2296,13 +2444,13 @@ impl<'a> Checker<'a> {
             Some(v) => {
                 if i.radix == crate::token::Radix::Dec {
                     if v > i64::MAX as u128 && v <= u128::MAX {
-                        // decimal, no suffix, beyond i64 → E-0042 (§2.8). `Ty::Invalid`, not `IntLit`:
-                        // the value has already been rejected, and leaving it adaptable made the
-                        // context rule report the same root cause a second time (one cause, one
-                        // diagnostic — docs/BACKLOG.md F36), and the non-decimal arm below has always
-                        // returned `Invalid` for exactly this shape.
-                        self.emit("E-0042", span, format!("字面量超出可表示范围：{}", i.digits), "无后缀十进制整型上限为 i64", Some("§2.8".into()), Some("加后缀，如 12345678901234u64".into()));
-                        Ty::Invalid
+                        let widened_min = negated && v == 1u128 << 63 && matches!(self.expected_ty, Some(Ty::Prim(Prim::I64 | Prim::Isize)));
+                        if !widened_min {
+                            self.emit("E-0042", span, format!("字面量超出可表示范围：{}", i.digits), "无后缀十进制整型上限为 i64", Some("§2.8".into()), Some("加后缀，如 12345678901234u64".into()));
+                            Ty::Invalid
+                        } else {
+                            Ty::IntLit
+                        }
                     } else {
                         Ty::IntLit
                     }
@@ -2568,7 +2716,27 @@ impl<'a> Checker<'a> {
 
     /// The type of a built-in constructor call, or None if `name` is not one.
     fn ctor_ty(&mut self, name: &str, args: &[CallArg]) -> Option<Ty> {
-        let arg_ty = if args.is_empty() { Ty::Invalid } else { self.check_expr(&args[0].expr) };
+        let payload = match (&self.expected_ty, name) {
+            (Some(Ty::Option { inner }), "Some") => Some((**inner).clone()),
+            (Some(Ty::Result { ok, .. }), "Ok") => Some((**ok).clone()),
+            (Some(Ty::Result { err, .. }), "Err") => Some((**err).clone()),
+            _ => None,
+        };
+        let mut arg_ty = Ty::Invalid;
+        if let Some(a) = args.first() {
+            arg_ty = match &payload {
+                Some(want) => self.check_expr_in_ctx(&a.expr, want),
+                None => self.check_expr(&a.expr),
+            };
+            if matches!(arg_ty, Ty::IntLit) {
+                if let Some(want) = &payload {
+                    self.check_int_in_ctx(&a.expr, &arg_ty, want, "构造器实参");
+                    if want.is_integer() {
+                        arg_ty = want.clone();
+                    }
+                }
+            }
+        }
         for a in args.iter().skip(1) {
             self.check_expr(&a.expr);
         }
@@ -2697,7 +2865,15 @@ impl<'a> Checker<'a> {
         // argument typing, left to right (§4.10 rule 3)
         let mut named_used: Vec<String> = Vec::new();
         for (i, a) in args.iter().enumerate() {
-            let at = self.check_expr(&a.expr);
+            let slot = if a.name.is_some() {
+                f.params.iter().position(|(n, _)| Some(n.as_str()) == a.name.as_deref())
+            } else {
+                Some(i)
+            };
+            let at = match slot.and_then(|idx| f.params.get(idx)).map(|(_, ty)| ty) {
+                Some(pt) if !matches!(&a.expr.kind, ExprKind::Auto) => self.check_expr_in_ctx(&a.expr, pt),
+                _ => self.check_expr(&a.expr),
+            };
             if matches!(&a.expr.kind, ExprKind::Auto) {
                 // §2.6: `auto` == omitting the argument; no behavioural difference.
                 if a.name.is_none() {
@@ -2706,11 +2882,6 @@ impl<'a> Checker<'a> {
                 named_used.push(a.name.clone().unwrap_or_default());
                 continue;
             }
-            let slot = if a.name.is_some() {
-                f.params.iter().position(|(n, _)| Some(n.as_str()) == a.name.as_deref())
-            } else {
-                Some(i)
-            };
             match slot {
                 Some(idx) => {
                     if let Some((_, pt)) = f.params.get(idx) {
@@ -3560,6 +3731,52 @@ mod tests {
         // `u64::MAX` is collectible at stage [4] but used to overflow the `disc + 1` continuation in
         // debug builds; stage [7] is the one that rejects it as a `uint32_t` tag.
         clean("enum Max { A = 18446744073709551615, B }");
+    }
+
+    // ------------------------------------------------------------- §2.12 / §4.13 F56 initializers and contexts
+
+    #[test]
+    fn const_and_static_initializers_are_type_checked_after_declarations() {
+        assert_eq!(errors("const K: u8 = 1i32;"), ["E-0110"]);
+        assert_eq!(errors("static mut K: u8 = 1i32;"), ["E-0110"]);
+        assert_eq!(errors("const K: bool = 1;"), ["E-0110"]);
+        clean("const K: u8 = 1;\nstatic mut S: u8 = K;");
+        clean("const A: u8 = B;\nconst B: u8 = 1;");
+        clean("static mut A: u8 = B;\nstatic mut B: u8 = 1;");
+        assert_eq!(errors("const A: u8 = B;\nconst B: i32 = 1;"), ["E-0110"]);
+    }
+
+    #[test]
+    fn constructor_arguments_receive_the_expected_payload_type() {
+        assert_eq!(errors("fn f() -> Option<u8> { Some(300) }"), ["E-0042"]);
+        assert_eq!(errors("fn f() -> Result<u8, u16> { Ok(300) }"), ["E-0042"]);
+        assert_eq!(errors("fn f() -> Result<u16, u8> { Err(300) }"), ["E-0042"]);
+        assert_eq!(errors("fn f() -> Option<Option<u8>> { Some(Some(300)) }"), ["E-0042"]);
+        assert_eq!(errors("fn f() -> Option<u8> { Some(300u8) }"), ["E-0043"]);
+        assert_eq!(errors("fn f() -> Option<u8> { Some(1i32) }"), ["E-0110"]);
+        clean("fn f() -> Option<u8> { Some(255) }\nfn g() -> Result<u8, u16> { Ok(1) }");
+    }
+
+    #[test]
+    fn integer_match_patterns_are_checked_against_the_scrutinee() {
+        assert_eq!(errors("fn f(x: u8) -> u8 { match (x) { 300 => 0, _ => 1 } }"), ["E-0042"]);
+        assert_eq!(errors("fn f(x: Option<u8>) -> u8 { match (x) { Some(300) => 0, None => 1 } }"), ["E-0042"]);
+        assert_eq!(errors("fn f(x: u8) -> u8 { match (x) { 1u16 => 0, _ => 1 } }"), ["E-0110"]);
+        clean("fn f(x: u8) -> u8 { match (x) { 0 => 0, _ => 1 } }");
+        clean("fn f(x: Option<u8>) -> u8 { match (x) { Some(255) => 0, None => 1 } }");
+    }
+
+    #[test]
+    fn negated_i64_min_uses_the_context_widening_exception() {
+        clean("fn f() -> i64 { -9223372036854775808 }");
+        clean("fn f() -> i64 { return -9223372036854775808; }");
+        clean("fn f() -> i64 { -9223372036854775808i64 }");
+        clean("const K: i64 = -9223372036854775808;\nstatic mut S: i64 = -9223372036854775808i64;");
+        clean("fn f() -> Option<i64> { Some(-9223372036854775808) }");
+        assert_eq!(errors("fn f() -> i32 { -9223372036854775808 }"), ["E-0042"]);
+        assert_eq!(errors("fn f() -> i64 { 9223372036854775808 }"), ["E-0042"]);
+        assert_eq!(errors("fn f() -> i64 { 9223372036854775808i64 }"), ["E-0043"]);
+        assert_eq!(errors("fn f() { let x = 128i8; }"), ["E-0043"]);
     }
 
     // ------------------------------------------------------------- §4.5 / §2.12 array lengths

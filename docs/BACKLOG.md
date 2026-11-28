@@ -1815,6 +1815,7 @@
       初值可能引用尚未登记的 `const`，直接接会爆一串假 `E-0101`），要么显式记录"初值只按 §2.12 求值，
       类型匹配由产物侧承担"；②③给构造器实参与模式补上下文（要先把期望类型往下传，与 F13 的
       `check_int_in_ctx` 同一族）；④把 §2.8 的加宽特例从"字面量自己的判据"挪到"上下文已知之后"。
+      实测 **678 passed / 0 failed**（`sema` +4、`codegen` +2），release e2e **23/23**、5 处变异证红且 5 条 control 全绿；前向 const/static 不产生假 `E-0101`，错误初值仍为 `E-0110`。实现提交见 RUNLOG cron-60 做账行。
 
 - [ ] F57 **宽度小于 64 的移位没有 codegen 入口**（F13 轮顺手量到，未改）：`fn m(x: u8) -> u8 { x << 40 }`
       实测 `infy check` **exit 0**（§4.12 明写"移位量 ≥ 类型宽度 → 运行时 `R-0007`"，所以这不是范围错误，
@@ -2450,6 +2451,10 @@
 > **cron-59 轮收尾（2026-11-29）：F55 勾 `[x]`，下一任务 F56；F72/F73/F74 仍未修**。
 > 显式 return 与所有路径返回的 if/match/块不再误报；缺 else、guard、可穿过路径、空体与 break 仍拒绝；后端不为返回路径生成结果临时量，并区分标量与聚合零初始化。
 > 基线 **665 → 672 passed / 0 failed**（`sema` 57→63、`codegen` 40→41）、check **exit 0 / 3 条既有 warning**；release e2e **14/14 PASS**、9 处变异证红并复原、control 全绿；tour 七连全 0；conformance **85 = 79/0/6，exit 1**。实现提交 **`cfcd41da813c8f21390bfbd93724e44553935193`**。
+
+> **cron-60 轮收尾（2026-11-29）：F56 待做账，下一任务 F57；F72/F73/F74 仍未修**。
+> const/static 先登记声明与类型再检查初值，前向引用不误报；构造器载荷与 match 整数字面量获得期望类型；无后缀 `i64::MIN` 按 §2.8 在 `i64`/`isize` 上下文通过，C11 发 `INT64_MIN`。
+> 基线 **672 → 678 passed / 0 failed**（`sema` 63→67、`codegen` 41→43）、check **exit 0 / 3 条既有 warning**；release e2e **23/23 PASS**、5 处变异证红并复原、5 条 control 全绿；tour 七连全 0；C 四链 rt **32398/0**、IFBC **180/180 ×2**、cmp 相同；conformance **85 = 79/0/6，exit 1**。实现提交见 RUNLOG cron-60 做账行。
 > 本轮不跳号；下一任务为 F56。推送结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
 
 > **cron-58 轮收尾（2026-11-29）：F54 勾 `[x]`，下一任务 F55；F72/F73/F74 仍未修**。

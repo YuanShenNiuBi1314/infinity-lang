@@ -2637,7 +2637,13 @@ impl<'a> Cg<'a> {
             Prim::I8 => fit!(i8, "INT8_C"),
             Prim::I16 => fit!(i16, "INT16_C"),
             Prim::I32 => fit!(i32, "INT32_C"),
-            Prim::I64 | Prim::Isize => fit!(i64, "INT64_C"),
+            Prim::I64 | Prim::Isize => {
+                if v == i64::MIN as i128 {
+                    Ok("INT64_MIN".to_string())
+                } else {
+                    fit!(i64, "INT64_C")
+                }
+            }
             Prim::I128 => Err(CgError::new("§2.8 / §4.12", "codegen: i128 字面量没有 `stdint.h` 宏可写，未实现")),
             Prim::F32 => Ok(format!("{v}_f")),
             Prim::F64 => Ok(format!("{v}")),
@@ -4283,6 +4289,26 @@ mod tests {
         }
         let t = emit_of("fn g(x: bool) -> String { if (x) { \"a\" } else { \"b\" } }");
         assert!(t.contains("= {0};") && !t.contains("ifres_2 = 0;"), "{t}");
+    }
+
+    #[test]
+    fn i64_min_is_emitted_without_an_overflowing_magnitude_macro() {
+        for src in [
+            "fn f() -> i64 { -9223372036854775808 }",
+            "fn f() -> i64 { return -9223372036854775808i64; }",
+            "const K: i64 = -9223372036854775808;\nfn f() -> i64 { K }",
+        ] {
+            let t = emit_of(src);
+            assert!(t.contains("INT64_MIN"), "{src}\n{t}");
+            assert!(!t.contains("INT64_C(-9223372036854775808)"), "{src}\n{t}");
+        }
+    }
+
+    #[test]
+    fn constructor_payload_context_reaches_codegen() {
+        let t = emit_of("fn f() -> Option<u8> { Some(255) }\nfn g() -> Option<i64> { Some(-9223372036854775808) }");
+        assert!(t.contains("UINT8_C(255)"), "{t}");
+        assert!(t.contains("INT64_MIN"), "{t}");
     }
 
     fn emit_try(src: &str) -> Result<String, Vec<String>> {
