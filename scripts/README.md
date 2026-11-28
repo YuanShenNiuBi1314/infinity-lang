@@ -40,14 +40,16 @@
 
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/<name>.ps1 [-Apply|-DryRun]
 
-写 `.ps1` 有两条必须遵守的 5.1 坑（本轮踩过，两次都真实红过）：
+写 `.ps1` 有三条必须遵守的 5.1 坑：
 
 1. **文件必须存成带 UTF-8 BOM**。5.1 对无 BOM 的文件按 ANSI 解码，中文注释与中文字符串会直接
    语法报错（`UnexpectedToken` / `TerminatorExpectedAtEndOfString`），跟脚本逻辑毫无关系。
 2. **`Add-Content` 必须写 `-Encoding utf8`**（F6 轮实测的新坑，登记为 BACKLOG **F46**）：5.1 的缺省编码是
    `Default` = ANSI(GBK)，于是 `logs/*.log` 里的中文行在 bash / GitHub Actions / 任何 UTF-8 审阅器里全是乱码
-   （`file logs/push-branch.log` = `ISO-8859 text`）。**审计面写进去却读不出，等于护栏只做一半**。既有三份脚本的
-   `Log` 还没改（F46 的活），新脚本一律带上。
+   （`file logs/push-branch.log` = `ISO-8859 text`）。**审计面写进去却读不出，等于护栏只做一半**。F46 已把
+   `cleanup.ps1`、`push-branch.ps1`、`untrack-artifacts.ps1` 的 `Log` 补成显式 UTF-8；旧日志字节不改写，
+   新追加行由 `scripts/f46-log-encoding-e2e.py` 逐段严格解码验证，缺编码参数的负对照由
+   `scripts/f46-mutation-probe.py` 在隔离副本逐项证红，新脚本一律带上。
 3. **不要在原生命令上开着 `$ErrorActionPreference='Stop'`**。PowerShell 5.1 会把原生命令写到
    stderr 的内容当成异常抛出，而 `git push` 的进度信息正是写 stderr —— 于是"推送失败"和
    "推送成功但有进度输出"都变成异常。脚本里的 `Run-Native` 已把这件事封好：临时降到

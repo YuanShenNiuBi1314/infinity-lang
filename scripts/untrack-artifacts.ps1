@@ -24,7 +24,7 @@ $repo   = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 $logDir = Join-Path $repo 'logs'
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }
 $log = Join-Path $logDir 'untrack-artifacts.log'
-function Log($m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $m" | Add-Content -Path $log }
+function Log($m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $m" | Add-Content -Path $log -Encoding utf8 }
 
 function Run-Native {
   param([string]$Exe, [string[]]$Args_)

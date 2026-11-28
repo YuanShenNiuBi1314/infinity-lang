@@ -1430,6 +1430,18 @@ mod tests {
                  log 落在仓库根就是重新长出 push2.log 那一族",
                 path.file_name().unwrap().to_string_lossy()
             );
+            let add_content = ["Add", "-Content"].concat();
+            for line in text.lines() {
+                let code = line.trim_start();
+                if code.starts_with('#') || !code.contains(&add_content) {
+                    continue;
+                }
+                assert!(
+                    code.contains("-Encoding utf8"),
+                    "{} 的 Add-Content 缺 -Encoding utf8：PowerShell 5.1 会按 ANSI(GBK) 写审计日志",
+                    path.file_name().unwrap().to_string_lossy()
+                );
+            }
         }
         assert!(n_scripts >= 3, "scripts/ 里只剩 {n_scripts} 个 .ps1？风险操作走脚本是 §0.0 的硬规矩");
     }
