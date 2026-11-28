@@ -1665,7 +1665,7 @@
       第 9 层报 `R-0902`，两条都要在**真嵌套**的 host 回调里跑，不许再用 setter 伪造深度。
 
       **cron-54 验收**：选方案 (a)，每线程 TLS 锁深度作为 owner 标记；同线程重入只加逻辑层数，其他线程仍等待同一把平台锁。nesting/lock depth 均入 TLS，`InfyTry` 保存快照，正常返回与 `longjmp` 回滚都只在最外层解锁一次。删除 `infy_test_set_host_nesting`，真回调第 2 层返回 18009（峰值 2）、第 9 层报 `R-0902`（峰值 8）；panic 后两计数归 0，跨线程回调无重叠。rt **32387 → 32398 assertions / 0 failures**，IFBC **180/180 ×2** + `cmp` 相同。四处变异分别以重入超时、深度 7 断言红、跨线程重叠断言红、panic 回滚断言红被抓住，control exit 0 且生产源 SHA-256 不变。库测试 **654/0**、check **exit 0（缓存无输出）**、测试编译 **3 条既有 warning**、release exit 0；tour 七连全 0，C11 **12512**、产物 **205001**（镜像 203850）、build-id 与节点表未变；conformance **85 = 79/0/6，exit 1**。裁定 = 偏差 **D-66**；F72 仍未修。实现提交 `1e6962a`；17:30 唯一一次推送调用两次 HTTPS 传输均失败，独立 `gh api` 确认远端仍为 `936464a`、欠账 1，下一班先补推。
-- [ ] F49 **`derive` 给每个生成节点盖宿主 item 的 span ⇒ `Program::ty_of` 的键碰撞 ⇒ 阶段 [8] 读回的 `prog.ty(e.span)` 对派生代码不可信**（F9 轮实测）：
+- [x] F49 **derive 生成节点使用可区分身份，`Program::ty_of` 不再碰撞**（F9 登记，cron-55 交付）：
       `derive` 的每个构造助手都收同一个 `span`（`check_and_generate`/`gen_*` 里 `let span = agg.span`，
       而 `Agg::from_item` 存的是 `item.span`，`derive.rs:691`），于是生成的 `return 2;` 与生成的 `"a"`
       **共用一个 `(file, start, end)`**；`sema` 的 `ty_of` 正是按这个三元组存（`sema.rs:309`），
@@ -1673,15 +1673,15 @@
       两条不同字面量只有一个能占住那个键，谁后访问谁赢。
       **实测证据（不是推理）**：F9 轮把 `lit_u` 改成产 `ExprKind::Ident` 做负对照时，
       `prog.ty(派生整数字面量的 span)` 返回的是 `Some(Str)` —— 那个键被同 span 的**字符串**表项占了。
-      现有锁点 `sema::tests::a_derived_body_reaches_stage_4_on_one_shared_span` 钉住了"两节点一键"这一事实。
+      F9 时锁点 `sema::tests::a_derived_body_reaches_stage_4_on_one_shared_span` 钉住了"两节点一键"这一事实；F49 已替换为成对类型读回锁点。
       后果面：F35（derive 的体调不存在的 std 符号）解决之后，派生体的**取型**会先撞上这一条；
       阶段 [4] 今天确实在派生体上跑（`E-0101` 就是从那儿来的），但读回方 `codegen::literal()` 在阶段 [8]，
-      而 F35 让任何带 derive 的 module 在 [4] 就有阻断项、§7.1 因此中止后续阶段 ⇒ 还没有真程序受害，
-      保持登记不修（F35 解决之后这条立刻变成活缺陷，顺序上排在它前面）。
+      而 F35 让任何带 derive 的 module 在 [4] 就有阻断项、§7.1 因此中止后续阶段；F49 已按完整 Span 修复类型键与 codegen 函数体配对，F35 的端到端阻断仍保留未修。
       验收：生成节点带**可区分**的 span（方案要么合成源区间 + 显式"生成"标记，要么给派生体单独一张
       类型表），成对断言 = 同一 `#[derive(HasField)]` 里 `field_count` 的整型字面量与 `field_name` 的
       字符串字面量各自能从 `ty_of` 读回**自己**的类型。
 
+      **cron-55 验收**：`Span` 保留 `file/start/end` 诊断坐标并新增 `generation`；源码为 0，derive 展开按文件序集中分配稳定非零身份，`Program::ty_of` 与阶段 [8] 函数体配对均使用完整 Span。同一 HasField 派生体的整型/字符串字面量坐标相同但身份不同，分别读回 `IntLit`/`Str`；十种 derive 跨文件身份唯一且确定；codegen 对同坐标不同身份的两个 impl 方法配对各自函数体。release 展开两次各 423 字节且相同；三处变异均 exit 101 / 指定测试 FAILED，复原后两条 control exit 0。库测试 **654 → 656 passed / 0 failed**（`derive` 58→59、`codegen` 38→39、`sema` 53 不变），check exit 0 / 3 条既有 warning；tour 七连全 0，rt **32398/0**，IFBC **180/180 ×2**；conformance **85 = 79/0/6，exit 1**。F35 边界 check/build 仍 exit 2，端到端未解除；F72 未修。裁定 = **D-67**；实现提交 **`bc80fa52b31c80810bd488a2025831be8639510a`**。
 - [ ] F50 **`infy init <path>` 只取 basename，模块建在**当前目录**而它报的 module path 指向一个不存在的位置**（F9 轮实测）：
       `./target/release/infy.exe init target/scratch/f9/disc3` 打出 `created disc3 (module path target/scratch/f9/disc3)`，
       而 `find target/scratch/f9/disc3` 报 `No such file or directory`，实际落在**仓库根**的 `disc3/`
@@ -2428,6 +2428,12 @@
   在本轮调研中**没能定位到一手页面**（swift-guppy 两处 404、仓库搜索零命中）⇒ 不作为任何一条 G 的立论依据。
 
 ## 2. 当前指针
+
+> **cron-55 轮收尾（2026-11-28）：F49 勾 `[x]`，下一任务 F50；F72 仍未修**。
+> F49 将诊断坐标与生成身份分离：源码 generation=0，derive 节点按文件序分配稳定非零身份，类型表与阶段 [8] 函数体配对均改用完整 Span；同一派生体的整型/字符串字面量各自读回类型，同坐标方法各自配对函数体。
+> 基线 **654 → 656 passed / 0 failed**（`derive` 58→59、`codegen` 38→39、`sema` 53 不变）、check **exit 0 / 3 条既有 warning**；三处变异证红并复原，release e2e PASS；tour 七连全 0，rt **32398/0**，IFBC **180/180 ×2**；conformance **85 = 79/0/6，exit 1**。
+> F48 欠账已补清：远端 `9c324073c723ba198e619b98286a2ad3f1c7bb3b`，覆盖该交付树的 run `46137265210` completed/success；其 head 是 docs-only `9c32407`，源码树包含 F48 实现 `1e6962a`，不存在独立的 implementation-head run。
+> 实现提交 **`bc80fa52b31c80810bd488a2025831be8639510a`**。F49 只消除类型键碰撞，F35 仍阻断 derive 的 check/build；本轮不跳号，下一任务为 F50。
 
 > **cron-54 轮收尾（2026-11-28）：F48 勾 `[x]`，实现提交 `1e6962a`，推送未完成；下一班先补推再取 F49；F72 仍未修**。
 > F48 用每线程 TLS owner 标记允许 host 同线程互递归，其他线程仍串行；第 2 层真实返回、第 9 层报 `R-0902`，panic 回滚与跨线程串行均有锁点。

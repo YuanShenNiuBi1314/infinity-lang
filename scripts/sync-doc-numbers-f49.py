@@ -163,6 +163,9 @@ build-id 与节点表未变；C 四链全 0，rt **32398/0**，IFBC **180/180 ×
     replace("backlog",
         "      现有锁点 `sema::tests::a_derived_body_reaches_stage_4_on_one_shared_span` 钉住了\"两节点一键\"这一事实。",
         "      F9 时锁点 `sema::tests::a_derived_body_reaches_stage_4_on_one_shared_span` 钉住了\"两节点一键\"这一事实；F49 已替换为成对类型读回锁点。")
+    replace("backlog",
+        "      而 F35 让任何带 derive 的 module 在 [4] 就有阻断项、§7.1 因此中止后续阶段 ⇒ 还没有真程序受害，\n      保持登记不修（F35 解决之后这条立刻变成活缺陷，顺序上排在它前面）。",
+        "      而 F35 让任何带 derive 的 module 在 [4] 就有阻断项、§7.1 因此中止后续阶段；F49 已按完整 Span 修复类型键与 codegen 函数体配对，F35 的端到端阻断仍保留未修。")
     acceptance = """      **cron-55 验收**：`Span` 保留 `file/start/end` 诊断坐标并新增 `generation`；源码为 0，derive 展开按文件序集中分配稳定非零身份，`Program::ty_of` 与阶段 [8] 函数体配对均使用完整 Span。同一 HasField 派生体的整型/字符串字面量坐标相同但身份不同，分别读回 `IntLit`/`Str`；十种 derive 跨文件身份唯一且确定；codegen 对同坐标不同身份的两个 impl 方法配对各自函数体。release 展开两次各 423 字节且相同；三处变异均 exit 101 / 指定测试 FAILED，复原后两条 control exit 0。库测试 **654 → 656 passed / 0 failed**（`derive` 58→59、`codegen` 38→39、`sema` 53 不变），check exit 0 / 3 条既有 warning；tour 七连全 0，rt **32398/0**，IFBC **180/180 ×2**；conformance **85 = 79/0/6，exit 1**。F35 边界 check/build 仍 exit 2，端到端未解除；F72 未修。裁定 = **D-67**；实现提交 **`@COMMIT@`**。
 """.replace("@COMMIT@", commit)
     insert_before("backlog", "- [ ] F50 **", acceptance)

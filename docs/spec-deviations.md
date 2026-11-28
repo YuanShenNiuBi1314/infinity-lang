@@ -1927,3 +1927,25 @@ lock 比对"；§13.4 的 `artifact` 只列了 `info|sections`；§13.4 的退�
 产物与运行时都不认识它）。本轮没动的相邻面：**F70**（`std.chain.lock` 从源码不可达 ⇒ 表恒空）、
 **F18**（C 侧 `infy_art_dump_meta` 的 `meta` 段仍写死 `off=0 len=0`，本轮只加了 `EnvOffsets` 的行渲染）、
 `env_offsets` 为空时 `infy artifact info` 打 `n_env_offsets 0`（不是缺行）。
+
+
+## D-67 F49 的生成节点身份：诊断坐标不变，类型身份增加 generation
+
+§6.7 规定 derive 生成物，却没有规定生成节点在源码文件中的坐标，也没有规定编译器内部如何为
+类型表键区分它们。F49 不伪造源区间、不改重印文本，采用内部身份与诊断坐标分离：
+
+* **(a) `Span` 新增 `generation: u64`。** 源码节点为 0；derive 生成节点为非零值。`file/start/end`
+  继续指向宿主 item，诊断、caret、`Sources::line_col` 与重印行为不变。
+* **(b) 分配集中且确定。** 一个 `GeneratedSpans` 实例贯穿整个 `expand_derives`，按
+  `BTreeMap<FileId, ParsedFile>` 与 item 序遍历生成 AST，从 1 递增。同一包树两次展开得到完全相同
+  的身份序列，跨文件不重复；不为每个 `gen_*` 助手各自引入计数器。
+* **(c) 消费方使用完整 Span。** `Program::ty_of` 的键从 `(file, start, end)` 改为 `Span`，
+  生成节点不再覆盖同坐标的其他节点。阶段 [8] 的 AST 函数体配对也从 `span.start` 改为完整 Span，
+  否则同一 impl 的多个派生方法仍会全部匹配第一个函数体。`Span::merge` 要求两端 generation 相同，
+  避免合并时静默丢身份。
+* **(d) 验收是成对读回与逐体配对，不是仅看形状。** 同一 HasField 派生体的整型与字符串字面量共享
+  诊断坐标，但 generation 不同且分别读回 `IntLit` 与 `Str`；两个同坐标、不同 generation 的 impl
+  方法分别读回 `11` 与 `22` 的函数体。三处变异（类型键退回三元组、删除身份分配、codegen 配对
+  退回 start-only）必须让对应测试变红；控制组恢复后通过。
+* **(e) 不解除 F35。** 本轮只修类型键碰撞。Debug derive 的生成体仍调用 §10 签名表不存在的 std
+  符号，release `check`/`build` 仍显式 exit 2；不得把 F49 完成读成 derive 端到端已通。
