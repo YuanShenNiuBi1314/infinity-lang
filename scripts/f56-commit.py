@@ -103,7 +103,11 @@ def main():
                    "实现与文档同属一次交付、一次推送。 | `git rev-parse HEAD` | "
                    f"实现提交 = **`{sha}`**；推送结果以日志 VERIFY 行与独立 `gh api` 回查为准 | 下一任务 **F57**。 |\n")
             path.write_text(text.rstrip("\n") + "\n" + row, encoding="utf-8", newline="\n")
-        recorded = commit(DOC_FILES, "docs: record F56 literal context delivery hash")
+        subjects = run(["git", "log", "-10", "--format=%s"], check=False).stdout.splitlines()
+        subject = ("docs: record F56 literal context delivery hash"
+                   if "docs: record F56 literal context delivery hash" not in subjects
+                   else "docs: order F56 delivery records")
+        recorded = commit(DOC_FILES, subject)
         log(f"RECORDED implementation={sha} docs={recorded}")
         return 0
 

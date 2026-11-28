@@ -2448,19 +2448,19 @@
 > 声明类型在注册阶段只解析一次，检查阶段复用；const 全部前置登记后定点求值，值和类型共用 package 限定查找；阶段 [8] 按同一 package 身份发射符号；impl Event 与 Fn 都先注册。
 > 基线 **659 → 664 passed / 0 failed**（`sema` 53→57、`codegen` 39→40）、check **exit 0 / 3 条既有 warning**；release e2e **6/6 PASS**、十一处变异证红并复原、七条 control 全绿；tour 七连全 0，rt **32398/0**，IFBC **180/180 ×2**；conformance **85 = 79/0/6，exit 1**。
 
-> **cron-59 轮收尾（2026-11-29）：F55 勾 `[x]`，下一任务 F56；F72/F73/F74 仍未修**。
-> 显式 return 与所有路径返回的 if/match/块不再误报；缺 else、guard、可穿过路径、空体与 break 仍拒绝；后端不为返回路径生成结果临时量，并区分标量与聚合零初始化。
-> 基线 **665 → 672 passed / 0 failed**（`sema` 57→63、`codegen` 40→41）、check **exit 0 / 3 条既有 warning**；release e2e **14/14 PASS**、9 处变异证红并复原、control 全绿；tour 七连全 0；conformance **85 = 79/0/6，exit 1**。实现提交 **`cfcd41da813c8f21390bfbd93724e44553935193`**。
-
-> **cron-60 轮收尾（2026-11-29）：F56 勾 `[x]`，下一任务 F57；F72/F73/F74 仍未修**。
-> const/static 先登记声明与类型再检查初值，前向引用不误报；构造器载荷与 match 整数字面量获得期望类型；无后缀 `i64::MIN` 按 §2.8 在 `i64`/`isize` 上下文通过，C11 发 `INT64_MIN`。
-> 基线 **672 → 678 passed / 0 failed**（`sema` 63→67、`codegen` 41→43）、check **exit 0 / 3 条既有 warning**；release e2e **23/23 PASS**、5 处变异证红并复原、5 条 control 全绿；tour 七连全 0；C 四链 rt **32398/0**、IFBC **180/180 ×2**、cmp 相同；conformance **85 = 79/0/6，exit 1**。实现提交 **`4131eb4243107b7cdca9a4afdce3ad836e1228d8`**。
-> 本轮不跳号；下一任务为 F56。推送结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
-
 > **cron-58 轮收尾（2026-11-29）：F54 勾 `[x]`，下一任务 F55；F72/F73/F74 仍未修**。
 > `resume` 按 §8.1 归为连携语句：删除普通 AST 形状，chain 顶层报 `E-0300`，宿主连携块接受 `resume`/`resume()`。
 > 基线 **664 → 665 passed / 0 failed**（`parser` 16→17）、check **exit 0 / 3 条既有 warning**；release 成对验收通过；tour 七连全 0；conformance **85 = 79/0/6，exit 1**。
 > 开工按 RUNLOG 取 `prod-loop-58`，状态确认持锁；未删除他人锁。实现提交 **`25c9683b4d4cffe0e539978580f4821a06cf85ef`**。
+
+> **cron-59 轮收尾（2026-11-29）：F55 勾 `[x]`，下一任务 F56；F72/F73/F74 仍未修**。
+> 显式 return 与所有路径返回的 if/match/块不再误报；缺 else、guard、可穿过路径、空体与 break 仍拒绝；后端不为返回路径生成结果临时量，并区分标量与聚合零初始化。
+> 基线 **665 → 672 passed / 0 failed**（`sema` 57→63、`codegen` 40→41）、check **exit 0 / 3 条既有 warning**；release e2e **14/14 PASS**、9 处变异证红并复原、control 全绿；tour 七连全 0；conformance **85 = 79/0/6，exit 1**。实现提交 **`cfcd41da813c8f21390bfbd93724e44553935193`**。
+> 本轮不跳号；下一任务为 F56。推送结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
+
+> **cron-60 轮收尾（2026-11-29）：F56 勾 `[x]`，下一任务 F57；F72/F73/F74 仍未修**。
+> const/static 先登记声明与类型再检查初值，前向引用不误报；构造器载荷与 match 整数字面量获得期望类型；无后缀 `i64::MIN` 按 §2.8 在 `i64`/`isize` 上下文通过，C11 发 `INT64_MIN`。
+> 基线 **672 → 678 passed / 0 failed**（`sema` 63→67、`codegen` 41→43）、check **exit 0 / 3 条既有 warning**；release e2e **23/23 PASS**、5 处变异证红并复原、5 条 control 全绿；tour 七连全 0；C 四链 rt **32398/0**、IFBC **180/180 ×2**、cmp 相同；conformance **85 = 79/0/6，exit 1**。实现提交 **`4131eb4243107b7cdca9a4afdce3ad836e1228d8`**。
 > 本轮不跳号；F53/F54 已完成，下一任务为 F55。推送结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
 
 > 开工按 RUNLOG 取 `prod-loop-57`，脚本判为 RENEW/TAKE；日志显示 2026-11-28 22:49 有同名未收尾遗留锁，已确认无活跃会话后按超期遗留接手，未手动删除他人锁。实现提交 **`b149b21fc3cbc00f5dd96f4acc2439b358599b23`**。
