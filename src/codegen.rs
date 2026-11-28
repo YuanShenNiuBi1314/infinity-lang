@@ -1386,6 +1386,10 @@ impl<'a> Cg<'a> {
             self.stmt(s)?;
         }
         match (&body.tail, want_owned.as_ref()) {
+            (Some(t), Some(_)) if fn_body && crate::sema::expr_always_returns(t) => {
+                self.expr(t, None)?;
+                Ok(())
+            }
             (Some(t), Some(_)) if fn_body => {
                 let v = self.expr(t, want_owned.as_ref())?;
                 self.cancel_moved_return(&v)?;
@@ -1404,6 +1408,7 @@ impl<'a> Cg<'a> {
                 }
                 Ok(())
             }
+            (None, Some(_)) if fn_body && crate::sema::block_always_returns(body) => Ok(()),
             (None, Some(_)) if fn_body => Err(CgError::new(
                 "§3.5 / §4.2",
                 "codegen: 有返回类型的函数体缺少尾表达式（阶段 [4] 应已报 E-0110）",
@@ -2355,7 +2360,7 @@ impl<'a> Cg<'a> {
                 let res = match &ty {
                     Some(t) if !matches!(t, Ty::Unit) => {
                         let name = self.fresh("ifres");
-                        self.decl_stmt(t, &name, Some("{0}"))?;
+                        self.decl_stmt(t, &name, Some(zero_initializer(t)))?;
                         Some((name, t.clone()))
                     }
                     _ => None,
@@ -2398,7 +2403,7 @@ impl<'a> Cg<'a> {
                 let res = match &ty {
                     Some(t) if !matches!(t, Ty::Unit) => {
                         let name = self.fresh("bres");
-                        self.decl_stmt(t, &name, Some("{0}"))?;
+                        self.decl_stmt(t, &name, Some(zero_initializer(t)))?;
                         Some((name, t.clone()))
                     }
                     _ => None,
@@ -3778,7 +3783,7 @@ impl<'a> Cg<'a> {
         let res = match want.cloned() {
             Some(t) if !matches!(t, Ty::Unit) => {
                 let name = self.fresh("mres");
-                self.decl_stmt(&t, &name, Some("{0}"))?;
+                self.decl_stmt(&t, &name, Some(zero_initializer(&t)))?;
                 Some((name, t))
             }
             _ => None,
@@ -4114,6 +4119,9 @@ impl<'a> Cg<'a> {
             self.stmt(s)?;
         }
         match (&b.tail, out) {
+            (Some(e), Some((name, t))) if crate::sema::expr_always_returns(e) => {
+                self.expr(e, None)?;
+            }
             (Some(e), Some((name, t))) => {
                 let v = self.expr(e, Some(t))?;
                 self.b(&format!("{name} = {};", v.text));
@@ -4122,9 +4130,10 @@ impl<'a> Cg<'a> {
                 let v = self.expr(e, None)?;
                 self.b(&format!("(void){};", v.text));
             }
-            (None, Some((name, _))) => {
-                self.b(&format!("{name} = {{0}};"));
+            (None, Some((name, t))) if !crate::sema::block_always_returns(b) => {
+                self.b(&format!("{name} = {};", zero_initializer(t)));
             }
+            (None, Some(_)) => {}
             (None, None) => {}
         }
         Ok(())
@@ -4137,6 +4146,13 @@ impl<'a> Cg<'a> {
 }
 
 // --------------------------------------------------------------------------- free helpers
+
+fn zero_initializer(ty: &Ty) -> &'static str {
+    match ty {
+        Ty::Prim(_) | Ty::Bool | Ty::Ref { .. } | Ty::Ptr { .. } | Ty::Fn { .. } => "0",
+        _ => "{0}",
+    }
+}
 
 fn base_name_of(ty: &Ty) -> String {
     match ty {
@@ -4244,6 +4260,29 @@ mod tests {
             Ok(t) => t,
             Err(e) => panic!("codegen refused: {e:?}\n--- source ---\n{src}"),
         }
+    }
+
+    #[test]
+    fn explicit_return_paths_do_not_need_a_value_temp_or_implicit_return() {
+        for src in [
+            "fn g() -> i64 { return -128; }",
+            "fn g(x: bool) -> i64 { if (x) { return 1; } else { return -128; } }",
+            "fn g(x: Option<u32>) -> i64 { match (x) { Some(0) => { return 1; }, _ => { return -128; } } }",
+        ] {
+            let t = emit_of(src);
+            assert!(t.contains("return INT64_C(-128);"), "{src}\n{t}");
+            assert!(!t.contains("ifres_") && !t.contains("mres_") && !t.contains("bres_"), "{src}\n{t}");
+            assert!(!t.contains("return (InfyUnit){0};"), "{src}\n{t}");
+        }
+        for src in [
+            "fn g(x: bool) -> i64 { if (x) { 1 } else { 2 } }",
+            "fn g(x: Option<u32>) -> i64 { match (x) { Some(0) => 1, _ => 2 } }",
+        ] {
+            let t = emit_of(src);
+            assert!(t.contains("= 0;") && !t.contains("= {0};"), "{src}\n{t}");
+        }
+        let t = emit_of("fn g(x: bool) -> String { if (x) { \"a\" } else { \"b\" } }");
+        assert!(t.contains("= {0};") && !t.contains("ifres_2 = 0;"), "{t}");
     }
 
     fn emit_try(src: &str) -> Result<String, Vec<String>> {

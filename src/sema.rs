@@ -1207,12 +1207,14 @@ impl<'a> Checker<'a> {
                     // The tail was already checked inside the block's own scope (see check_block);
                     // re-checking it here would evaluate it after that scope was popped and report a
                     // false "undeclared identifier" for every binding the block introduced.
-                    let ty = self.prog.ty(t.span).cloned().unwrap_or(Ty::Invalid);
-                    self.coerce_return(&ty, t.span, &sig.name, Some(t));
+                    if !expr_always_returns(t) {
+                        let ty = self.prog.ty(t.span).cloned().unwrap_or(Ty::Invalid);
+                        self.coerce_return(&ty, t.span, &sig.name, Some(t));
+                    }
                 }
                 None => {
-                    if !matches!(self.ret_ty, Ty::Unit | Ty::Never | Ty::Invalid) {
-                        self.emit("E-0053", sig.span, "缺少返回值", format!("{}", sig.name), Some("函数体没有尾表达式也没有 return（P5 零隐式 return，§1.1）".into()), Some("补尾表达式或显式 `return v;`".into()));
+                    if !matches!(self.ret_ty, Ty::Unit | Ty::Never | Ty::Invalid) && !block_always_returns(b) {
+                        self.emit("E-0053", sig.span, "缺少返回值", format!("{}", sig.name), Some("函数体没有尾表达式，也不是每条路径都显式 return（P5 零隐式 return，§1.1）".into()), Some("补尾表达式或让每条路径都显式 `return v;`".into()));
                     }
                 }
             }
@@ -2889,6 +2891,50 @@ fn returns_fallible(t: &Option<Type>) -> bool {
     }).unwrap_or(false)
 }
 
+pub(crate) fn block_always_returns(b: &Block) -> bool {
+    b.stmts.iter().any(|s| stmt_always_returns(s)) || b.tail.as_ref().map(expr_always_returns).unwrap_or(false)
+}
+
+fn stmt_always_returns(s: &Stmt) -> bool {
+    match &s.kind {
+        StmtKind::Return { .. } => true,
+        StmtKind::If { then, else_, .. } => {
+            else_.as_ref().map(|e| else_always_returns(e)).unwrap_or(false) && block_always_returns(then)
+        }
+        StmtKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|a| a.guard.is_none() && match &a.body {
+                ArmBody::Expr(e) => expr_always_returns(e),
+                ArmBody::Block(b) => block_always_returns(b),
+            })
+        }
+        _ => false,
+    }
+}
+
+fn else_always_returns(e: &ElseBranch) -> bool {
+    match e {
+        ElseBranch::Block(b) => block_always_returns(b),
+        ElseBranch::If(s) => stmt_always_returns(s),
+    }
+}
+
+pub(crate) fn expr_always_returns(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::If { then, else_, .. } => {
+            else_.as_ref().map(|e| else_always_returns(e)).unwrap_or(false) && block_always_returns(then)
+        }
+        ExprKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|a| a.guard.is_none() && match &a.body {
+                ArmBody::Expr(e) => expr_always_returns(e),
+                ArmBody::Block(b) => block_always_returns(b),
+            })
+        }
+        ExprKind::Block(b) => block_always_returns(b),
+        ExprKind::Unsafe(b) => block_always_returns(b),
+        _ => false,
+    }
+}
+
 fn m_span(items: &[Item]) -> Span {
     items.first().map(|i| i.span).unwrap_or(Span::empty_at(0, 0))
 }
@@ -3278,6 +3324,50 @@ mod tests {
     }
 
     const FNS: &str = "fn spawn() { }\nfn harvest() { }\nfn gate() { }\nfn retry() { }\nfn finalize() { }\nfn all_green() -> bool { true }\nfn take_u8(x: u8) { }\nfn take_i32(x: i32) { }\n";
+
+    // ------------------------------------------------------------- §1.1 / §4.10 explicit return
+
+    #[test]
+    fn explicit_return_at_the_end_of_a_body_is_not_a_missing_value() {
+        clean("fn g() -> i64 { return -128; }");
+        clean("fn g() -> i64 { let v: i64 = -128; return v; }");
+        clean("fn g() -> i64 { { return -128; } }");
+    }
+
+    #[test]
+    fn both_if_branches_return_without_a_tail_expression() {
+        clean("fn g(x: bool) -> i64 { if (x) { return 1; } else { return -128; } }");
+        clean("fn g(x: bool) -> i64 { if (x) { { return 1; } } else { return -128; } }");
+        clean("fn g(x: bool) -> i64 { if (x) { return 1; } else if (!x) { return 2; } else { return 3; } }");
+    }
+
+    #[test]
+    fn an_if_without_else_still_has_a_fallthrough_path() {
+        assert_eq!(errors("fn g(x: bool) -> i64 { if (x) { return 1; } }"), ["E-0110"]);
+        assert_eq!(errors("fn g(x: bool) -> i64 { if (x) { return 1; } else { let v = 2; } }"), ["E-0110"]);
+        assert_eq!(errors("fn g(x: bool) -> i64 { if (x) { return 1; }; }"), ["E-0053"]);
+        assert_eq!(errors("fn g(x: bool) -> i64 { if (x) { return 1; } else { let v = 2; }; }"), ["E-0053"]);
+    }
+
+    #[test]
+    fn every_unguarded_match_arm_can_return_from_the_function() {
+        clean("fn g(x: Option<u32>) -> i64 { match (x) { Some(0) => { return 1; }, _ => { return -128; } } }");
+        clean("fn g(x: Option<u32>, y: bool) -> i64 { match (x) { Some(0) => if (y) { return 1; } else { return 2; }, _ => { return 3; } } }");
+    }
+
+    #[test]
+    fn a_guarded_or_fallthrough_match_arm_still_needs_a_return_path() {
+        assert_eq!(errors("fn g(x: Option<u32>, y: bool) -> i64 { match (x) { Some(0) if (y) => { return 1; }, _ => { return 2; } } }"), ["E-0110"]);
+        assert_eq!(errors("fn g(x: Option<u32>) -> i64 { match (x) { Some(0) => { return 1; }, _ => { } } }"), ["E-0110"]);
+        assert_eq!(errors("fn g(x: Option<u32>, y: bool) -> i64 { match (x) { Some(0) if (y) => { return 1; }, _ => { return 2; } }; }"), ["E-0053"]);
+        assert_eq!(errors("fn g(x: Option<u32>) -> i64 { match (x) { Some(0) => { return 1; }, _ => { } }; }"), ["E-0053"]);
+    }
+
+    #[test]
+    fn an_empty_body_and_break_are_not_proofs_of_function_return() {
+        assert_eq!(errors("fn g() -> i64 { }"), ["E-0053"]);
+        assert!(errors("fn g() -> i64 { loop { break; } }").iter().any(|c| c == "E-0053"));
+    }
 
     // ------------------------------------------------------------- §4.7.5 unsafe gates
 
