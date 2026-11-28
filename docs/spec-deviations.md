@@ -1376,9 +1376,9 @@ F5 的验收要求"三条命令（`check`/`fmt`/`expand`）各带目录参数行
 `a_directory_argument_reaches_check_fmt_and_expand_the_same_way`（(a)(b) 的验收本体，八条命令行全 exit 0）、
 `fmt_refuses_an_empty_directory_and_a_missing_module`（(c) 的两半）、
 `expand_refuses_the_derive_filter_it_does_not_implement`（(d)）。
-**没被这条偏差覆盖、仍开着的两件**：F44（不带 `-w` 也原地改写文件）、
+**没被这条偏差覆盖、仍开着的一件**：
 F45（§9.5 第 11/14 条的两个入口 `fmt::check_file` / `InfyfmtConfig::parse` 在 `src/` 里零调用点）。
-F43 已由 **D-63** 裁定并修复。D-51(b)(c) 只规定"目录→哪些文件"和"空集怎么报"，**没有**规定"`-w` 才写盘"和"非 `.infy` 跳过"，那两条要等 F44/F45 裁决。
+F43 已由 **D-63** 裁定并修复，F44 已由 **D-64** 裁定并修复。D-51(b)(c) 只规定"目录→哪些文件"和"空集怎么报"；"`-w` 才写盘"已由 D-64 定死，"非 `.infy` 跳过"仍等 F45 裁决。
 
 ## D-63 §13.4 没写未知/跨命令开关的拒绝规则：F43 定为执行前集中校验，`conformance` 保持独立解析
 
@@ -1401,6 +1401,25 @@ positional，未知 token 仍被 `split_positional` 丢弃，于是打错的开�
 `conformance_keeps_its_own_option_parser`；release `scripts/f43-e2e.py --apply` **23/23 PASS**。
 `scripts/f43-mutation-probe.py --apply` 关闭校验或删掉已知 `--strict` 都各得 exit 101 /
 `test result: FAILED`，复原后 control exit 0 且 SHA-256 一致。
+
+## D-64 §13.4 未指定 `fmt` 两个开关都不给时的默认模式：F44 定为纯 stdout，只有 `-w` 写盘
+
+§13.4 只列 `infy fmt [-w] [--check]`，没有规定默认模式；F5 轮的实现因此在不给 `-w` 时也原地
+改写文件，与 `-w` 的"写回"语义冲突。本轮把规范未定处定成以下确定规则：
+
+1. **裸 `fmt` = 唯一文件的规范 stdout**。只有一个输入文件且不给 `-w`/`--check` 时，把规范
+   UTF-8 字节原样写 stdout，**绝不写盘**。stdout 不混格式化摘要，诊断与错误走 stderr。
+2. **多文件默认模式显式拒绝**。不给 `-w` 时若目标不止一个，exit **1**，stdout 为空、stderr
+   指明需要 `-w`，且所有输入文件零写盘；不把多份规范文本无分隔拼接成 stdout。
+3. **只有 `-w` 写盘**。`fmt -w` 才把规范字节写回文件；重复执行保持幂等。`--check` 保持只检查、
+   绝不写盘，非规范文件 exit **2**，规范文件 exit 0。
+4. **这是规范未定处的实现选择**。D-51(b)(c) 只裁目录作用域与空集，不裁默认输出模式；本条
+   不改变 §9.5 的格式化规则，也不把 F45 的非 `.infy` 跳过或 `.infyfmt` 接入读成已完成。
+
+锁点 = `cli::tests::fmt_without_w_never_writes_and_w_alone_writes` 与
+`cli::tests::fmt_stdout_mode_refuses_multiple_files_without_writing_any`。release
+`scripts/f44-e2e.py --apply` **7/7 PASS**；`scripts/f44-mutation-probe.py --apply` 的两处变异
+各得 exit 101 / `test result: FAILED`，按字节 + SHA-256 复原后 control exit 0。
 
 ## D-52 §4.1 的显式判别式在 AST 里存什么、超宽之后由哪一层报 `E-0042`、格式化器打印什么，规范都没写：F10/F51 轮的四处定死
 

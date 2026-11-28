@@ -1604,13 +1604,14 @@
       `infy build --strict-no-such examples/tour` 各 exit **1** 且错误串指名那个开关；已认得的开关逐条不受影响
       （`--strict`/`--deadlock`/`--lenient`/`--target`/`--diag-json`/`--verify-reproducible`/`--reproducible`/`-O0..-O3`/`-Oz`/`--profile`）。
       **cron-49 验收**：共享入口按命令白名单拒绝未知/跨命令开关、缺值与 `--target=x`，全部 exit 1 且点名 token；`conformance` 保留 D-48(f) 独立拒绝。release **23/23 PASS**，已知选项 15 条不受影响；两处变异均证红并复原。库测试 **635 → 638 passed / 0 failed**（`cli` 57→60），check **0 warning**。偏差 **D-63**；实现提交 `7f49ae3f8095717f6955e45e8c7e3ed8e6b84c45`。**边界**：优化档 token 只证明解析接受，不证明其语义已实现；`--arg`/`--feature` 仍按 F19 显式拒绝。
-- [ ] F44 **`infy fmt` 不带 `-w` 就原地改写文件**（F5 轮实测；`-w` 在 §13.4 是"写回"那一档）：
+- [x] F44 **`infy fmt` 不带 `-w` 就原地改写文件**（F5 轮实测；`-w` 在 §13.4 是"写回"那一档）：
       复跑 = 复制一个 `.infy` 到 `target/scratch/` → `infy fmt <file>`（不给 `-w`、不给 `--check`）→ `cmp` 与副本。
       实测 `1 file(s) formatted` + exit 0，而**字节变了**：`fn main() { }` → `fn main() {}`，且 `#![infy_version]` 与 `package`
       之间的空行被折叠（§9.5 第 6 条）。根因：`fmt_cmd` 只按 `check_only` 分流，写文件那一支从不看 `in_place`
       （`opts.in_place = in_place` 设进了 `FmtOptions`，但 `format_file` 不读它）。
       验收：`infy fmt <file>` 不写盘（把规范字节打到 stdout，或明确报"要写请加 `-w`"并 exit 1，二选一，选定后写 `docs/spec-deviations.md`）；
       成对锁点 = 不带 `-w` 之后 `cmp` 原文件不变 + 带 `-w` 才变。
+      **cron-50 验收**：裸 fmt 对唯一文件把规范 UTF-8 字节写 stdout，不混摘要、诊断走 stderr且零写盘；多文件默认 exit 1 且零写盘；只有 `-w` 写盘，`--check` 只检查且非规范 exit 2。release **7/7 PASS**，两处变异各 exit 101 并复原后 control exit 0；库测试 **638 → 640 passed / 0 failed**（`cli` 60→62），check **0 warning**。偏差 **D-64**；实现提交 `416b7ab`。F45 与 F72 仍未修。
 - [ ] F45 **§9.5 第 11 条"`.infy` 之外的文件不处理"与第 14 条 `.infyfmt` 从 CLI 不可达**（F5 轮定位；与 F44 同一支代码）：
       `fmt::check_file` 是实现了这两条的入口（`FmtStatus::NotInfy` / `Excluded` 两臂，`fmt.rs:4735` 起），
       但 `grep -rn "check_file" src/*.rs \| grep -v ^src/fmt.rs` = **0 个调用点** ⇒ 只有 `fmt.rs` 自己的测试走得到；
@@ -2424,10 +2425,10 @@
 
 ## 2. 当前指针
 
-> **cron-49 轮收尾（2026-11-28）：F43 勾 `[x]`，下一任务 = F44；F72 仍未修**。
-> F43 已在共享入口按命令白名单拒绝未知/跨命令开关、缺值与不支持的等号形；`conformance` 保留独立解析器。
-> 基线 **635 → 638 passed / 0 failed**（`cli` 57→60）、check **0 warning**、release **23/23**、两处变异证红并复原，tour/C/conformance 回归通过。
-> 本轮不跳号；按顺序取 F44（`fmt` 不带 `-w` 也写盘），不得把解析接受读成优化档或运行参数已实现。
+> **cron-50 轮收尾（2026-11-28）：F44 勾 `[x]`，下一任务 = F45；F72 仍未修**。
+> F44 已让裸 `fmt` 对唯一文件只把规范 UTF-8 字节写 stdout且绝不写盘，多文件默认 exit 1 且零写盘；只有 `-w` 写盘，`--check` 只检查。
+> 基线 **638 → 640 passed / 0 failed**（`cli` 60→62）、check **0 warning**、release **7/7**、两处变异证红并复原，tour/C/conformance 回归通过。
+> 本轮不跳号；按顺序取 F45（非 `.infy` 跳过与 `.infyfmt` 接入），既有卫生欠账不在范围。
 
 > **cron-47 轮收尾（2026-11-28）：F41 勾 `[x]`，下一任务 = F42；F72 仍未修**。
 > F41 已把对象安全 trait 的真实 impl 上转接进阶段 [4]（D-62），声明类型保留为 `dyn`；阶段 [8] 仍按 D-50(c) 拒绝发射。
