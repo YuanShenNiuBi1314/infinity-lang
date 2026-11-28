@@ -1990,3 +1990,18 @@ lock 比对"；§13.4 的 `artifact` 只列了 `info|sections`；§13.4 的退�
   params/ret；Event 走同一注册通道，不再触发 `expect("registered function")`。
 * **(f) 不扩张声明面。** 本轮没有改 HIR 布局规则、C ABI、导入搜索或 std 调用发射；tour 的 C11、
   build-id 与节点表保持不变是复验结果，不是省略验证的理由。
+
+## D-70 F54 的 `resume` 归属：§8.1 连携分类胜出
+
+§8.1 把 `resume` 列在“只能出现在 linkage block 内”的连携语句中，普通语句只列
+`pause`/`stop`；§8.2 又只对 `stop` 明写“普通语句即可使用，也可作连携”。两处合并后，
+`resume` 没有普通语句依据，故 **§8.1 的连携分类胜出**，不把 `stop` 的例外类推给 `resume`。
+
+* **(a) 删除普通 AST 形状。** `StmtKind::Resume` 及 borrow/sema/codegen/fmt 的对应分支
+  一并删除；合法路径只保留 `LinkageStmt::Resume`，避免两种语义长期并存。
+* **(b) chain 顶层显式拒绝。** 命中 `resume` 时先由 `linkage_stmt()` 消费整条构造，再报
+  `E-0300`；因此 `chain C { resume(); }` 恰一条诊断并正常前进，不会把 `()` 留成后续表达式。
+* **(c) 普通函数体不新增专用错误。** `fn f() { resume(); }` 走既有通用语法拒绝 `E-0053`；
+  与同文件其他连携关键字写在普通函数体的既有行为一致。本轮不扩大恢复策略。
+* **(d) 合法块接受两种拼写。** 规范写法 `resume` 与 BACKLOG 验收写法 `resume()` 都接受；
+  空括号属于连携构造。`step(); { resume(); }` 的 AST 只含一个 `LinkageStmt::Resume`。

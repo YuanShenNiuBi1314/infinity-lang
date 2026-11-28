@@ -1778,18 +1778,16 @@
       **仍在的同类风险（本轮没收，留给下一轮顺手收）**：全仓 `while !at(…) && !at_end()` 形状的循环还有
       多少处没有前进守卫，本轮只按语料命中面数了链体这一处，未做全量清点。
 
-- [ ] F54 **`resume` 在 §8.1 属于连携语句，却被 `stmt()` 当普通语句 ⇒ `chain C { resume(); }` 静默通过**（F53 轮同族发现，未改）：
-      `parser.rs:1835` 有 `Kind::Keyword(Kw::Resume) => { bump; eat(Semi); Some(StmtKind::Resume) }` 这一臂，
-      于是 `resume` 在链体顶层**能**解析（F53 那三个关键字走的是"新守卫 + `E-0300`"那条路，`resume` 根本
-      不会落到守卫上）。**实测**：`infy check target/scratch/f12/w_resume` = exit **0** / 0 诊断，
-      而 §8.1 的分类表把 `resume` 与 `goto`/`start`/`start_flag` 同列"只能出现在 `linkage_block` 内"，
-      §9.6 的 `E-0300`（UB-011）按文面应当适用。规范自相矛盾的一面：§8.1 的**普通语句**列里同时写了
-      `pause`、`stop`（这两个确实可独立出现，§8.2 的 `stop` 语义明写"普通语句即可使用"），却没写 `resume`。
-      **本轮没动**的原因：`resume` 已有 HIR 与发射路径（改判成连携语句要连动阶段 [7]/[8] 与 `StmtKind::Resume`
-      的消费方），超出"止血非终止"这一格。
-      验收：① 先裁 §8.1（连携）与 §8.2 `stop` 类推（普通）哪一边胜，裁定落 `docs/spec-deviations.md`；
-      ② 若判连携 ⇒ `chain C { resume(); }` 报 `E-0300`、`宿主语句; { resume(); }` 仍合法，两侧成对测试；
-      ③ 若判普通 ⇒ 改正 §8.1 的读取口径并把 `docs/coverage.md` 的 §8.1 行写明依据。
+- [x] F54 **`resume` 在 §8.1 属于连携语句，却被 `stmt()` 当普通语句 ⇒ `chain C { resume(); }` 静默通过**（2026-11-29，cron-58 完成）：
+      裁定取 §8.1 连携分类：`resume` 只能出现在宿主语句的 `{ … }` 连携块中；§8.2 对
+      `stop` 明写的普通语句例外不类推到 `resume`（偏差 **D-70**）。实现删除普通
+      `StmtKind::Resume` 及其全部消费方，chain 顶层由 `linkage_stmt()` 消费整条构造后报
+      `E-0300`；合法块接受 `resume` 与 `resume()`，空括号不再落成第二条普通表达式。
+      **成对验收**：`bad_chain` release exit **2** 且恰一条 `E-0300`；`good_linkage`
+      check/build 均 **exit 0**，生成 C11 **2395 字节** / 产物 **202479 字节**；普通函数体
+      `bad_fn` exit **2**，走既有通用语法拒绝。全库 **664 → 665 passed / 0 failed**
+      （`parser` 16 → **17**），check exit 0；tour 七连全 0，conformance **85 = 79/0/6，
+      exit 1**。实现提交 **`25c9683b4d4cffe0e539978580f4821a06cf85ef`**。
 
 - [ ] F55 **以 `return v;` 收尾、没有尾表达式的函数体一律吃 `E-0053 · 缺少返回值`**（F13 轮量到，未改）：
       `sema.rs` 的函数体检查只看 `Block::tail`，`None` 那一支无条件报 `E-0053`，于是
@@ -2447,6 +2445,13 @@
 > **cron-57 轮收尾（2026-11-29）：F52 勾 `[x]`，下一任务 F54；F72/F73/F74 仍未修**。
 > 声明类型在注册阶段只解析一次，检查阶段复用；const 全部前置登记后定点求值，值和类型共用 package 限定查找；阶段 [8] 按同一 package 身份发射符号；impl Event 与 Fn 都先注册。
 > 基线 **659 → 664 passed / 0 failed**（`sema` 53→57、`codegen` 39→40）、check **exit 0 / 3 条既有 warning**；release e2e **6/6 PASS**、十一处变异证红并复原、七条 control 全绿；tour 七连全 0，rt **32398/0**，IFBC **180/180 ×2**；conformance **85 = 79/0/6，exit 1**。
+
+> **cron-58 轮收尾（2026-11-29）：F54 勾 `[x]`，下一任务 F55；F72/F73/F74 仍未修**。
+> `resume` 按 §8.1 归为连携语句：删除普通 AST 形状，chain 顶层报 `E-0300`，宿主连携块接受 `resume`/`resume()`。
+> 基线 **664 → 665 passed / 0 failed**（`parser` 16→17）、check **exit 0 / 3 条既有 warning**；release 成对验收通过；tour 七连全 0；conformance **85 = 79/0/6，exit 1**。
+> 开工按 RUNLOG 取 `prod-loop-58`，状态确认持锁；未删除他人锁。实现提交 **`25c9683b4d4cffe0e539978580f4821a06cf85ef`**。
+> 本轮不跳号；F53/F54 已完成，下一任务为 F55。推送结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
+
 > 开工按 RUNLOG 取 `prod-loop-57`，脚本判为 RENEW/TAKE；日志显示 2026-11-28 22:49 有同名未收尾遗留锁，已确认无活跃会话后按超期遗留接手，未手动删除他人锁。实现提交 **`b149b21fc3cbc00f5dd96f4acc2439b358599b23`**。
 > 本轮不跳号；F53 已完成，下一任务为 F54。推送结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
 
