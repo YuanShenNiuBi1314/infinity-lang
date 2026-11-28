@@ -571,10 +571,9 @@ pub enum StmtKind {
     Defer(Block),
     ConstAssert { cond: Expr, msg: Option<String> },
     Label { name: String, name_span: Span },
-    /// `pause` / `stop` / `resume` as plain statements (§8.1).
+    /// `pause` / `stop` as plain statements (§8.1).
     Pause,
     Stop,
-    Resume,
     /// A declaration where only statements are legal — kept for error reporting.
     NestedItem(Item),
 }

@@ -910,13 +910,13 @@ impl<'a> P<'a> {
                 if self.eat_p(Punct::LBrace) {
                     while !self.at_p(Punct::RBrace) && !self.at_end() {
                         let before = self.pos;
-                        // §8.1 + UB-011: `goto`/`start`/`start_flag` are linkage statements and only
+                        // §8.1 + UB-011: `goto`/`start`/`start_flag`/`resume` are linkage statements and only
                         // attach to a chain host statement's `{ … }` block, so at chain top level
                         // they are `E-0300`. Consuming the whole construct here is also the only way
                         // this loop advances: `stmt()` cannot start an expression with these
                         // keywords, returned `None` and left `pos` where it was — the loop then
                         // appended one diagnostic per turn until the process died allocating.
-                        if matches!(self.peek().kind, Kind::Keyword(Kw::Goto | Kw::Start | Kw::StartFlag)) {
+                        if matches!(self.peek().kind, Kind::Keyword(Kw::Goto | Kw::Start | Kw::StartFlag | Kw::Resume)) {
                             let t = self.peek().clone();
                             let _ = self.linkage_stmt();
                             self.err_at(
@@ -1880,11 +1880,6 @@ impl<'a> P<'a> {
                 self.eat_p(Punct::Semi);
                 Some(StmtKind::Stop)
             }
-            Kind::Keyword(Kw::Resume) => {
-                self.bump();
-                self.eat_p(Punct::Semi);
-                Some(StmtKind::Resume)
-            }
             Kind::Keyword(Kw::Label) => {
                 self.bump();
                 let name_tok = self.peek().clone();
@@ -2100,6 +2095,10 @@ impl<'a> P<'a> {
             }
             Kind::Keyword(Kw::Resume) => {
                 self.bump();
+                if self.at_p(Punct::LParen) {
+                    self.bump();
+                    self.expect_p(Punct::RParen);
+                }
                 Some(LinkageStmt::Resume)
             }
             Kind::Keyword(Kw::If) => {
@@ -3018,6 +3017,26 @@ mod tests {
         let (ast, codes) = parse_str("package main\n\nchain C {\n    step();\n    { goto(+1); }\n    finalize();\n}\n");
         assert!(!codes.iter().any(|c| c == "E-0300"), "{codes:?}");
         assert_eq!(ast.items.len(), 1, "{codes:?}");
+    }
+
+    #[test]
+    fn resume_is_only_legal_in_a_linkage_block() {
+        let (_, codes) = parse_str("package main\n\nchain C {\n    resume();\n}\n");
+        assert_eq!(codes, ["E-0300"]);
+
+        let (_, codes) = parse_str("package main\n\nfn f() {\n    resume();\n}\n");
+        assert_eq!(codes, ["E-0053"]);
+
+        let (ast, codes) = parse_str("package main\n\nchain C {\n    step();\n    { resume(); }\n}\n");
+        assert!(codes.is_empty(), "{codes:?}");
+        if let ItemKind::Chain { stmts, .. } = &ast.items[0].kind {
+            let StmtKind::Expr { linkage, .. } = &stmts[0].kind else { panic!("expected host statement") };
+            assert_eq!(linkage.len(), 1);
+            assert_eq!(linkage[0].stmts.len(), 1);
+            assert!(matches!(linkage[0].stmts[0], LinkageStmt::Resume));
+        } else {
+            panic!("expected chain");
+        }
     }
 
     #[test]

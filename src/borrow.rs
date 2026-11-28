@@ -504,7 +504,7 @@ impl<'a> Borrowck<'a> {
                     self.expr(v);
                 }
             }
-            StmtKind::Continue { .. } | StmtKind::Pause | StmtKind::Stop | StmtKind::Resume
+            StmtKind::Continue { .. } | StmtKind::Pause | StmtKind::Stop
             | StmtKind::Label { .. } | StmtKind::ConstAssert { .. } | StmtKind::NestedItem(_) => {}
         }
     }

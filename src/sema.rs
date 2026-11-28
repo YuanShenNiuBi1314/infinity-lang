@@ -1458,7 +1458,7 @@ impl<'a> Checker<'a> {
                     self.emit("E-0074", s.span, "defer 内非法控制流", "defer 块不得 continue", Some("§3.13".into()), None);
                 }
             }
-            StmtKind::Pause | StmtKind::Stop | StmtKind::Resume => {}
+            StmtKind::Pause | StmtKind::Stop => {}
             StmtKind::Label { .. } => {}
             StmtKind::NestedItem(it) => {
                 self.emit("E-0053", it.span, "声明出现在语句位置", it.name(), Some("§3.5 的 statement 集合不含声明（嵌套函数不在 v2.0 文法内）".into()), Some("把该声明移到文件顶层".into()));

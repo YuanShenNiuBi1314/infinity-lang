@@ -1676,7 +1676,6 @@ impl<'a> Cg<'a> {
             }
             StmtKind::Pause => Ok(self.b("infy_focus_pause(infy_current_focus());")),
             StmtKind::Stop => Ok(self.b("infy_request_stop();")),
-            StmtKind::Resume => Ok(self.b("infy_focus_resume(infy_current_focus());")),
             StmtKind::For { .. } => Err(CgError::new(
                 "§3.5 / §10.10",
                 "codegen: `for` 需要 §10.10 的迭代器协议（`InfyIter` 与 guard 步进），未实现",

@@ -2019,7 +2019,6 @@ impl<'a> Printer<'a> {
             StmtKind::Label { name, .. } => Doc::Text(format!("label {name}:")),
             StmtKind::Pause => Doc::Text("pause;".to_string()),
             StmtKind::Stop => Doc::Text("stop;".to_string()),
-            StmtKind::Resume => Doc::Text("resume;".to_string()),
             StmtKind::NestedItem(it) => self.item_doc(it),
         };
         v.push(body);
@@ -3910,7 +3909,6 @@ fn fp_stmt(st: &Stmt, s: &mut String) {
         StmtKind::Label { name, .. } => s.push_str(&format!("label{name}")),
         StmtKind::Pause => s.push_str("pause"),
         StmtKind::Stop => s.push_str("stop"),
-        StmtKind::Resume => s.push_str("resume"),
         StmtKind::NestedItem(it) => {
             s.push_str("nested");
             fp_item(it, s);
