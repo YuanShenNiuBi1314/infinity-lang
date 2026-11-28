@@ -199,7 +199,7 @@ C 四链全 0，rt **32398/0**，IFBC **180/180 ×2** + `cmp`；conformance
               "`target/release/infy.exe conformance --report`；`python3 scripts/sync-doc-numbers-f52.py --apply`；`python3 scripts/check-doc-numbers.py` | "
               "开工 check **exit 0 / 3 warnings**、test **659/0**；收尾 check **exit 0（缓存无输出）**、test **664 passed / 0 failed**（`sema` 53→**57**、`codegen` 39→**40**）；release build **exit 0**；e2e **6/6 PASS** = 后声明/链式 const 的精确 C 布局、跨包同名 const 的裸名/qualified 符号、除零/未知长度单诊断、const 环显式失败。十一处变异均 **exit 101 / 指定测试 FAILED**，按字节 + SHA-256 + CRLF 复原后七条 control **exit 0**。"
               "tour 七连全 **0**，C11 **12512**、产物 **205001**、build-id 与节点表未变；C 四链全 **0**，rt **32398/0**，IFBC **180/180 ×2** + cmp；conformance **85 = 79 Pass / 0 Fail / 6 Blocked，exit 1**。 | "
-              "① 推送只调用一次 `scripts/push-branch.ps1 -Branch toolchain`，实际结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填；"
+              "① 首次调用 `scripts/push-branch.ps1 -Branch toolchain` 走 HTTPS，因 schannel 连接中断返回 rc=128，独立回查远端仍为 d1a7c72；随后用进程级 `remote.origin.url=ssh://git@ssh.github.com:443/...` 重写调用同一脚本，不改 hosts/git 配置，最终结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填；"
               "② 回查覆盖本笔交付树的 run：步 7 应 **664/0**、步 10 rt **32398/0**；③ 下一任务 **F54**，F35/F72/F73/F74 保留未修；④ D-69 不声称全部声明位置的 Dyn 校验已完成。 |\n").replace("@NOW@", stamp)
     append("runlog", runlog, "| cron-57 |")
 
