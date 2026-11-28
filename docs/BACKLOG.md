@@ -1621,7 +1621,7 @@
       验收：非 `.infy` 的显式路径被跳过并打印一条 `N-`（不产诊断、不改写）；`.infyfmt` 的 `exclude` 命中时打 `excluded`、
       `max_width` 与 `--max-width` 的优先级定死并写进偏差；`check_file`/`InfyfmtConfig` 两条臂接进 `fmt_cmd`（或删除并登记不可达）。
       **cron-51 验收**：逐文件取最近 `.infyfmt`，排除 glob 相对配置目录；显式 `--max-width` > 配置 `max_width` > 默认 100。非 `.infy` 与排除项只打 stderr `N-`，不读源码、不解析、不写盘，且不参与 stdout 多文件守卫；`--check` 实际调用 `check_file`。配置先统一加载，非法配置/CLI 宽度在写盘前 exit 1。release **18/18 PASS**，三处变异各 exit 101 并复原后 control exit 0；库测试 **640 → 644 passed / 0 failed**（`fmt` 41→43、`cli` 62→64），check **3 warnings（既有 `dump_of` 与两条 snake_case 测试名，非本轮新增）**。偏差 **D-65**；实现与文档同笔交付。F46 与 F72 仍未修。
-- [ ] F46 **`logs/*.log` 的中文以 ANSI(GBK) 落盘，跨工具读审计日志 = 乱码**（F6 轮实测）：
+- [x] F46 **`logs/*.log` 的中文以 ANSI(GBK) 落盘，跨工具读审计日志 = 乱码**（F6 轮实测）：
       `Add-Content` 在 Windows PowerShell 5.1 下缺省编码是 `Default`（ANSI），而三个既有脚本（`cleanup.ps1`、
       `push-branch.ps1`、`untrack-artifacts.ps1`）的 `Log` 函数都没写 `-Encoding` ⇒ 实测 `file logs/push-branch.log`
       = `ISO-8859 text`，中文行在 bash / GitHub Actions / 任何 UTF-8 审阅器里全是乱码（`file logs/*.log` 三份同结论）。
@@ -1630,6 +1630,7 @@
       验收：三份既有脚本的 `Log` 都加 `-Encoding utf8`，并在 `scripts/README.md` 的 5.1 坑清单里补第三条
       （与"必须带 BOM"同族）；成对锁点 = `conformance::tests` 里那条"每个 `.ps1` 的 log 必须在 `logs/`"的测试
       扩成**同时**要求 `Add-Content` 带 `-Encoding utf8`（负对照：去掉一个就红）。
+      **cron-52 验收**：三份 `Log` 均显式 `-Encoding utf8`；既有仓库卫生测试逐行检查真实 `Add-Content` 调用并跳过注释。`f46-log-encoding-e2e.py --apply` **3/3 PASS**，按追加前偏移只严格解码新后缀并确认旧前缀不变；`f46-mutation-probe.py --apply` 在 `target/scratch` 隔离副本逐项移除参数，三处均 **exit 101 / 1 failed**，按字节恢复后两次 control **1 passed / 0 failed**。库测试 **644 → 644 passed / 0 failed**（扩展现有测试，不增测试数），check **0 warning**。实现提交 **`9b6036d`**；F72 仍未修。
 - [ ] F47 **§4.7.5 的六项 `unsafe` 门禁全无发射点，`E-1031` 却被 `src/borrow.rs` 的模块文档列为已实现**（F7 轮实测）：
       §4.7.5 给了一张**封闭列表**（裸指针解引用 `E-1030` / 调 A 轨 `E-0721` / 读写 `static mut` `E-1031` /
       `unsafe trait`·`unsafe fn` `E-1032` / `union` 非活跃变体 `E-1033` / `transmute` `E-1034`）。
@@ -2426,10 +2427,10 @@
 
 ## 2. 当前指针
 
-> **cron-51 轮收尾（2026-11-28）：F45 勾 `[x]`，下一任务 = F46；F72 仍未修**。
-> F45 已让非 `.infy`/排除项零诊断跳过，逐文件消费最近 `.infyfmt`；显式 `--max-width` > 配置 > 默认 100，`--check` 走 `check_file`。
-> 基线 **640 → 644 passed / 0 failed**（`fmt` 41→43、`cli` 62→64）、check **3 warnings（既有 `dump_of` 与两条 snake_case 测试名，非本轮新增）**、release **18/18**、三处变异证红并复原，tour/C/conformance 回归通过。
-> 本轮不跳号；按顺序取 F46（三份 PowerShell 审计脚本 UTF-8 日志），既有卫生欠账不在范围。
+> **cron-52 轮收尾（2026-11-28）：F46 勾 `[x]`，下一任务 = F47；F72 仍未修**。
+> F46 已给 `cleanup.ps1`、`push-branch.ps1`、`untrack-artifacts.ps1` 的审计日志显式加 `-Encoding utf8`，旧日志字节不改写。
+> 基线 **644 → 644 passed / 0 failed**（只扩展现有测试，不增测试数）、check **0 warning**；日志端到端 **3/3 PASS**，三处变异各 **exit 101 / FAILED**，复原后 control **exit 0**。
+> 本轮不跳号；按顺序取 F47（§4.7.5 的六项 `unsafe` 门禁），既有卫生欠账不在范围。
 
 > **cron-47 轮收尾（2026-11-28）：F41 勾 `[x]`，下一任务 = F42；F72 仍未修**。
 > F41 已把对象安全 trait 的真实 impl 上转接进阶段 [4]（D-62），声明类型保留为 `dyn`；阶段 [8] 仍按 D-50(c) 拒绝发射。
