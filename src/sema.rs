@@ -1328,7 +1328,9 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Unsafe(b) => {
                 // §4.7.5: every unsafe block must be followed by `// infy-safety:` — W-1030.
+                let saved = std::mem::replace(&mut self.in_unsafe, true);
                 self.check_block(b);
+                self.in_unsafe = saved;
             }
             StmtKind::Defer(b) => {
                 let saved = self.in_defer;
@@ -3155,6 +3157,20 @@ mod tests {
     }
 
     const FNS: &str = "fn spawn() { }\nfn harvest() { }\nfn gate() { }\nfn retry() { }\nfn finalize() { }\nfn all_green() -> bool { true }\nfn take_u8(x: u8) { }\nfn take_i32(x: i32) { }\n";
+
+    // ------------------------------------------------------------- §4.7.5 unsafe gates
+
+    #[test]
+    fn raw_pointer_dereference_outside_unsafe_is_e1030() {
+        assert_eq!(errors("fn f(p: *mut u32) -> u32 { *p }"), vec!["E-1030"]);
+    }
+
+    #[test]
+    fn statement_unsafe_sets_and_restores_in_unsafe() {
+        clean("static mut P: *mut u32 = 0 as *mut u32;\nchain C { unsafe { let x: u32 = *P; }; }");
+        let c = codes("static mut P: *mut u32 = 0 as *mut u32;\nchain C { unsafe { let x: u32 = *P; }; let y: u32 = *P; }");
+        assert_eq!(c.iter().filter(|c| c.as_str() == "E-1030").count(), 1, "{c:?}");
+    }
 
     // ------------------------------------------------------------- §4.1 built-in constructors
 

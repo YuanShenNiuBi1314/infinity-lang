@@ -19,8 +19,8 @@
 //!   declaration to a frame slot, so two focuses cannot reach the same local binding. The full
 //!   adjudication is `docs/spec-deviations.md` D-19.
 //!
-//! Not implemented: `E-1031` (`static mut` read/written outside `unsafe`, §4.7.5) has no emitter in
-//! stage [5] — the module previously claimed it here, which BACKLOG F47 records as a doc defect.
+//! * `E-1031` reading or writing a `static mut` outside `unsafe` (§4.7.5). This is independent of
+//!   `E-0121`: the former requires an explicit safety boundary, the latter rejects data races;
 //!
 //! Region model: a borrow lives until the end of the enclosing **statement** (a `let` binding's
 //! borrow lives to the end of its owner's block). Loops and branches are handled conservatively by
@@ -145,9 +145,19 @@ impl<'a> Borrowck<'a> {
 
     /// A read of `name`: use-after-move is `E-1001` (UB-016).
     fn read(&mut self, name: &str, span: Span) {
+        self.check_static_access(name, span, "读");
         if let (Some((si, _)), true) = (self.get_idx(name), self.get(name).map(|b| b.moved).unwrap_or(false)) {
             let _ = si;
             self.emit("E-1001", span, "使用已移出的绑定", name, Some("§4.7.1：移动后源绑定失效；§4.9 UB-016 禁止用“运行时置空”代替".into()), Some("改用 clone()，或改传 &".into()));
+        }
+    }
+
+    fn check_static_access(&mut self, name: &str, span: Span, action: &str) {
+        if self.in_unsafe || self.get(name).is_some() {
+            return;
+        }
+        if self.globals.contains_key(&(self.pkg.clone(), name.to_string())) {
+            self.emit("E-1031", span, "全局可变访问缺少 unsafe", format!("{action} `static mut {name}`"), Some("§4.7.5：读写 static mut 必须位于 unsafe 块内".into()), Some("包进 `unsafe { … }` 并写 `// infy-safety:`".into()));
         }
     }
 
@@ -203,6 +213,27 @@ impl<'a> Borrowck<'a> {
     }
 
     // ---------------------------------------------------------------- expressions
+    fn write_target(&mut self, target: &Expr, taking_ref: bool) {
+        match &target.kind {
+            ExprKind::Ident(n) => {
+                if let Some((i, _)) = self.get_idx(n) {
+                    self.scopes[i].get_mut(n).unwrap().moved = false;
+                    if taking_ref {
+                        self.borrow(n, target.span, true);
+                    }
+                } else {
+                    self.check_static_access(n, target.span, "写");
+                }
+            }
+            ExprKind::Field { base, .. } | ExprKind::Deref { expr: base } => self.write_target(base, taking_ref),
+            ExprKind::Index { base, index } => {
+                self.write_target(base, taking_ref);
+                self.expr(index);
+            }
+            _ => self.expr(target),
+        }
+    }
+
     fn expr(&mut self, e: &Expr) {
         match &e.kind {
             ExprKind::Ident(n) => self.read(n, e.span),
@@ -210,15 +241,17 @@ impl<'a> Borrowck<'a> {
                 if *mutable {
                     // `&mut G` hands out write capability, which is a write for §4.3 purposes.
                     self.note_write(expr, expr.span);
-                }
-                if let ExprKind::Ident(n) = &expr.kind {
-                    self.borrow(n, expr.span, *mutable);
+                    self.write_target(expr, true);
+                } else if let ExprKind::Ident(n) = &expr.kind {
+                    self.check_static_access(n, expr.span, "读");
+                    self.borrow(n, expr.span, false);
                 } else {
                     self.expr(expr);
                 }
             }
             ExprKind::Move { expr } => {
                 if let ExprKind::Ident(n) = &expr.kind {
+                    self.check_static_access(n, expr.span, "读");
                     self.move_out(n, e.span);
                 } else {
                     self.expr(expr);
@@ -258,16 +291,7 @@ impl<'a> Borrowck<'a> {
                 self.note_write(target, target.span);
                 self.expr(value);
                 // §4.10 rule 2: right value first, then the place.
-                if let ExprKind::Ident(n) = &target.kind {
-                    // re-assignment restores validity (§4.7.1)
-                    if let Some((i, _)) = self.get_idx(n) {
-                        self.scopes[i].get_mut(n).unwrap().moved = false;
-                    } else {
-                        self.expr(target);
-                    }
-                } else {
-                    self.expr(target);
-                }
+                self.write_target(target, false);
             }
             ExprKind::StructLit { fields, rest, .. } => {
                 for (_, v) in fields {
@@ -389,7 +413,7 @@ impl<'a> Borrowck<'a> {
                     StmtKind::Assign { target, value, .. } => {
                         self.note_write(target, target.span);
                         self.expr(value);
-                        self.expr(target);
+                        self.write_target(target, false);
                     }
                     StmtKind::Expr { expr, linkage } => {
                         self.expr(expr);
@@ -527,17 +551,17 @@ impl<'a> Borrowck<'a> {
         if self.get(&name).is_some() {
             return;
         }
-        let key = (self.pkg.clone(), name);
-        if let Some(g) = self.globals.get(&key) {
-            if g.sanctioned {
-                return;
-            }
-            let writer = match &self.chain {
-                Some(c) => Writer::Chain(c.clone()),
-                None => Writer::Callable,
-            };
-            self.writes.push(Write { global: key, writer, span });
+        let key = (self.pkg.clone(), name.clone());
+        let Some(g) = self.globals.get(&key) else { return };
+        let sanctioned = g.sanctioned;
+        if sanctioned {
+            return;
         }
+        let writer = match &self.chain {
+            Some(c) => Writer::Chain(c.clone()),
+            None => Writer::Callable,
+        };
+        self.writes.push(Write { global: key, writer, span });
     }
 
     /// Decide the collected writes once every body has been walked (§4.3, UB-006, D-19). Two
@@ -634,18 +658,8 @@ impl<'a> Borrowck<'a> {
         }
     }
 
-    fn check_statics(&mut self, items: &[Item]) {
+    fn check_impl_items(&mut self, items: &[Item]) {
         for it in items {
-            if let ItemKind::Static { name, is_mut: true, .. } = &it.kind {
-                if !self.in_unsafe {
-                    // §4.7.5 asks for `E-1031` here ("读写 `static mut`" without `unsafe`).
-                    // Not implemented: no emitter exists for any of the six §4.7.5 gates, and a
-                    // `check` of a module that writes a `static mut` outside `unsafe` exits 0.
-                    // Recorded as BACKLOG F47 — this arm deliberately stays silent rather than
-                    // pretending the gate exists.
-                    let _ = name;
-                }
-            }
             if let ItemKind::Fn { sig, body } = &it.kind {
                 self.fn_body(sig, body);
             }
@@ -667,6 +681,11 @@ impl<'a> Borrowck<'a> {
                     if let ItemKind::Fn { sig, body } = &m.kind {
                         self.fn_body(sig, body);
                     }
+                }
+            }
+            if let ItemKind::Static { init, .. } = &it.kind {
+                if let Some(e) = init {
+                    self.expr(e);
                 }
             }
         }
@@ -762,7 +781,11 @@ pub fn check(files: &BTreeMap<FileId, ParsedFile>, file_pkg: &BTreeMap<FileId, S
                 b.pop_scope();
                 b.chain = saved;
             } else if let ItemKind::Impl { items, .. } = &it.kind {
-                b.check_statics(items);
+                b.check_impl_items(items);
+            } else if let ItemKind::Static { init, .. } = &it.kind {
+                if let Some(e) = init {
+                    b.expr(e);
+                }
             }
         }
         b.pop_scope();
@@ -893,6 +916,65 @@ mod tests {
         assert!(h.diags.iter().any(|d| d.phase == Phase::Borrow), "borrow findings must be attributed to stage [5]");
         assert_eq!(h.exit_code(), 2);
         let _ = Level::Error;
+    }
+
+    // ---------------------------------------------------------------- E-1031 (§4.7.5)
+
+    #[test]
+    fn static_mut_read_outside_unsafe_is_e1031() {
+        let c = codes(&annotated("static mut G: u32 = 0u32;\nfn f() -> u32 { G }"));
+        assert_eq!(c.iter().filter(|c| c.as_str() == "E-1031").count(), 1, "{c:?}");
+    }
+
+    #[test]
+    fn static_mut_write_outside_unsafe_is_e1031_once() {
+        let d = diagnose(&annotated("static mut G: u32 = 0u32;\nfn f() { G = 1u32; }\n"));
+        let hits: Vec<_> = d.iter().filter(|d| d.code == "E-1031").collect();
+        assert_eq!(hits.len(), 1, "{d:?}");
+        assert_eq!(hits[0].spans[0].line_start, 4, "{d:?}");
+    }
+
+    #[test]
+    fn statement_unsafe_allows_static_mut_and_restores_the_gate() {
+        let d = diagnose(&annotated("static mut G: u32 = 0u32;\nchain C {\n    unsafe { G = 1u32; };\n    G = 2u32;\n}\n"));
+        let hits: Vec<_> = d.iter().filter(|d| d.code == "E-1031").collect();
+        assert_eq!(hits.len(), 1, "{d:?}");
+        assert_eq!(hits[0].spans[0].line_start, 6, "{d:?}");
+    }
+
+    #[test]
+    fn local_shadow_does_not_touch_the_static_mut_gate() {
+        let c = codes(&annotated("static mut G: u32 = 0u32;\nfn f() { let G: u32 = 1u32; let x: u32 = G; }"));
+        assert!(!c.contains(&"E-1031".to_string()), "{c:?}");
+    }
+
+    #[test]
+    fn e1031_and_e0121_are_independent_gates() {
+        let c = codes(&annotated("fn work() { }\nstatic mut G: u32 = 0u32;\nchain A { work(); G = 1u32; }\nchain B { work(); G = 2u32; }"));
+        assert!(c.contains(&"E-1031".to_string()), "{c:?}");
+        assert!(c.contains(&"E-0121".to_string()), "{c:?}");
+    }
+
+    #[test]
+    fn assignment_index_read_is_not_hidden_by_the_write_target() {
+        let d = diagnose(&annotated("static mut A: [u32; 1] = [0u32];\nstatic mut I: u32 = 0u32;\nfn f() { A[I] = 1u32; }\n"));
+        assert_eq!(d.iter().filter(|d| d.code == "E-1031").count(), 2, "{d:?}");
+        let c = codes(&annotated("static mut A: [u32; 1] = [0u32];\nstatic mut I: u32 = 0u32;\nfn f() { unsafe { A[I] = 1u32; } }\n"));
+        assert!(!c.contains(&"E-1031".to_string()), "{c:?}");
+    }
+
+    #[test]
+    fn explicit_move_of_static_mut_is_also_a_read() {
+        let c = codes(&annotated("static mut G: String = \"\";\nfn f() { let x: String = move G; }\n"));
+        assert_eq!(c.iter().filter(|c| c.as_str() == "E-1031").count(), 1, "{c:?}");
+    }
+
+    #[test]
+    fn static_initializer_read_of_static_mut_requires_unsafe() {
+        let c = codes(&annotated("static mut G: u32 = 0u32;\nstatic mut H: u32 = G;\n"));
+        assert_eq!(c.iter().filter(|c| c.as_str() == "E-1031").count(), 1, "{c:?}");
+        let c = codes(&annotated("static mut G: u32 = 0u32;\nstatic mut H: u32 = unsafe { G };\n"));
+        assert!(!c.contains(&"E-1031".to_string()), "{c:?}");
     }
 
     // ---------------------------------------------------------------- E-0121 (§4.3, UB-006, D-19)

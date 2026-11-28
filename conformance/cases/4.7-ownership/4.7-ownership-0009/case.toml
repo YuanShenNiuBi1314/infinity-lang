@@ -1,0 +1,7 @@
+id = "4.7-ownership-0009"
+category = "4.7-ownership"
+clause = "§4.7.5"
+title = "正例：unsafe 内读写 static mut"
+kind = "check"
+expect = []
+exit = 0

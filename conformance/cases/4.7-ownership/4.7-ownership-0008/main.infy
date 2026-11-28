@@ -1,0 +1,9 @@
+#![infy_version = "2.0"]
+
+package case
+
+fn work() { }
+
+static mut SHARED: u32 = 0u32;
+
+chain A { work(); SHARED = SHARED + 1u32; }

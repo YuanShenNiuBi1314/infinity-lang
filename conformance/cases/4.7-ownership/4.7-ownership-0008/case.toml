@@ -1,0 +1,7 @@
+id = "4.7-ownership-0008"
+category = "4.7-ownership"
+clause = "§4.7.5"
+title = "反例：unsafe 外读写 static mut"
+kind = "check"
+expect = ["E-1031", "E-1031"]
+exit = 2
