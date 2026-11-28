@@ -1612,7 +1612,7 @@
       验收：`infy fmt <file>` 不写盘（把规范字节打到 stdout，或明确报"要写请加 `-w`"并 exit 1，二选一，选定后写 `docs/spec-deviations.md`）；
       成对锁点 = 不带 `-w` 之后 `cmp` 原文件不变 + 带 `-w` 才变。
       **cron-50 验收**：裸 fmt 对唯一文件把规范 UTF-8 字节写 stdout，不混摘要、诊断走 stderr且零写盘；多文件默认 exit 1 且零写盘；只有 `-w` 写盘，`--check` 只检查且非规范 exit 2。release **7/7 PASS**，两处变异各 exit 101 并复原后 control exit 0；库测试 **638 → 640 passed / 0 failed**（`cli` 60→62），check **0 warning**。偏差 **D-64**；实现提交 `416b7ab`。F45 与 F72 仍未修。
-- [ ] F45 **§9.5 第 11 条"`.infy` 之外的文件不处理"与第 14 条 `.infyfmt` 从 CLI 不可达**（F5 轮定位；与 F44 同一支代码）：
+- [x] F45 **§9.5 第 11 条"`.infy` 之外的文件不处理"与第 14 条 `.infyfmt` 从 CLI 不可达**（F5 轮定位；与 F44 同一支代码）：
       `fmt::check_file` 是实现了这两条的入口（`FmtStatus::NotInfy` / `Excluded` 两臂，`fmt.rs:4735` 起），
       但 `grep -rn "check_file" src/*.rs \| grep -v ^src/fmt.rs` = **0 个调用点** ⇒ 只有 `fmt.rs` 自己的测试走得到；
       `cli::fmt_cmd` 直接调 `format_file`，所以实测 `infy fmt --check target/scratch/f5-probe.txt`（内容是 `hello`）
@@ -1620,6 +1620,7 @@
       两个键）同样在 `src/` 里**零调用点** ⇒ `.infyfmt` 里写的 `exclude` 与 `max_width` 对 `infy fmt` 一行也不生效。
       验收：非 `.infy` 的显式路径被跳过并打印一条 `N-`（不产诊断、不改写）；`.infyfmt` 的 `exclude` 命中时打 `excluded`、
       `max_width` 与 `--max-width` 的优先级定死并写进偏差；`check_file`/`InfyfmtConfig` 两条臂接进 `fmt_cmd`（或删除并登记不可达）。
+      **cron-51 验收**：逐文件取最近 `.infyfmt`，排除 glob 相对配置目录；显式 `--max-width` > 配置 `max_width` > 默认 100。非 `.infy` 与排除项只打 stderr `N-`，不读源码、不解析、不写盘，且不参与 stdout 多文件守卫；`--check` 实际调用 `check_file`。配置先统一加载，非法配置/CLI 宽度在写盘前 exit 1。release **18/18 PASS**，三处变异各 exit 101 并复原后 control exit 0；库测试 **640 → 644 passed / 0 failed**（`fmt` 41→43、`cli` 62→64），check **3 warnings（既有 `dump_of` 与两条 snake_case 测试名，非本轮新增）**。偏差 **D-65**；实现与文档同笔交付。F46 与 F72 仍未修。
 - [ ] F46 **`logs/*.log` 的中文以 ANSI(GBK) 落盘，跨工具读审计日志 = 乱码**（F6 轮实测）：
       `Add-Content` 在 Windows PowerShell 5.1 下缺省编码是 `Default`（ANSI），而三个既有脚本（`cleanup.ps1`、
       `push-branch.ps1`、`untrack-artifacts.ps1`）的 `Log` 函数都没写 `-Encoding` ⇒ 实测 `file logs/push-branch.log`
@@ -2425,10 +2426,10 @@
 
 ## 2. 当前指针
 
-> **cron-50 轮收尾（2026-11-28）：F44 勾 `[x]`，下一任务 = F45；F72 仍未修**。
-> F44 已让裸 `fmt` 对唯一文件只把规范 UTF-8 字节写 stdout且绝不写盘，多文件默认 exit 1 且零写盘；只有 `-w` 写盘，`--check` 只检查。
-> 基线 **638 → 640 passed / 0 failed**（`cli` 60→62）、check **0 warning**、release **7/7**、两处变异证红并复原，tour/C/conformance 回归通过。
-> 本轮不跳号；按顺序取 F45（非 `.infy` 跳过与 `.infyfmt` 接入），既有卫生欠账不在范围。
+> **cron-51 轮收尾（2026-11-28）：F45 勾 `[x]`，下一任务 = F46；F72 仍未修**。
+> F45 已让非 `.infy`/排除项零诊断跳过，逐文件消费最近 `.infyfmt`；显式 `--max-width` > 配置 > 默认 100，`--check` 走 `check_file`。
+> 基线 **640 → 644 passed / 0 failed**（`fmt` 41→43、`cli` 62→64）、check **3 warnings（既有 `dump_of` 与两条 snake_case 测试名，非本轮新增）**、release **18/18**、三处变异证红并复原，tour/C/conformance 回归通过。
+> 本轮不跳号；按顺序取 F46（三份 PowerShell 审计脚本 UTF-8 日志），既有卫生欠账不在范围。
 
 > **cron-47 轮收尾（2026-11-28）：F41 勾 `[x]`，下一任务 = F42；F72 仍未修**。
 > F41 已把对象安全 trait 的真实 impl 上转接进阶段 [4]（D-62），声明类型保留为 `dyn`；阶段 [8] 仍按 D-50(c) 拒绝发射。

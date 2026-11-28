@@ -1376,9 +1376,9 @@ F5 的验收要求"三条命令（`check`/`fmt`/`expand`）各带目录参数行
 `a_directory_argument_reaches_check_fmt_and_expand_the_same_way`（(a)(b) 的验收本体，八条命令行全 exit 0）、
 `fmt_refuses_an_empty_directory_and_a_missing_module`（(c) 的两半）、
 `expand_refuses_the_derive_filter_it_does_not_implement`（(d)）。
-**没被这条偏差覆盖、仍开着的一件**：
-F45（§9.5 第 11/14 条的两个入口 `fmt::check_file` / `InfyfmtConfig::parse` 在 `src/` 里零调用点）。
-F43 已由 **D-63** 裁定并修复，F44 已由 **D-64** 裁定并修复。D-51(b)(c) 只规定"目录→哪些文件"和"空集怎么报"；"`-w` 才写盘"已由 D-64 定死，"非 `.infy` 跳过"仍等 F45 裁决。
+**当前边界**：F45 已由 **D-65** 裁定并修复，F43/F44 分别由 **D-63/D-64** 修复。
+D-51(b)(c) 只规定"目录→哪些文件"和"空集怎么报"；"`-w` 才写盘"由 D-64 定死，
+"非 `.infy` 跳过"与 `.infyfmt` 的发现/优先级由 D-65 定死。
 
 ## D-63 §13.4 没写未知/跨命令开关的拒绝规则：F43 定为执行前集中校验，`conformance` 保持独立解析
 
@@ -1414,12 +1414,37 @@ positional，未知 token 仍被 `split_positional` 丢弃，于是打错的开�
 3. **只有 `-w` 写盘**。`fmt -w` 才把规范字节写回文件；重复执行保持幂等。`--check` 保持只检查、
    绝不写盘，非规范文件 exit **2**，规范文件 exit 0。
 4. **这是规范未定处的实现选择**。D-51(b)(c) 只裁目录作用域与空集，不裁默认输出模式；本条
-   不改变 §9.5 的格式化规则，也不把 F45 的非 `.infy` 跳过或 `.infyfmt` 接入读成已完成。
+   不改变 §9.5 的格式化规则；F45 的非 `.infy` 跳过与 `.infyfmt` 接入已由 D-65 单独裁定并落地。
 
 锁点 = `cli::tests::fmt_without_w_never_writes_and_w_alone_writes` 与
 `cli::tests::fmt_stdout_mode_refuses_multiple_files_without_writing_any`。release
 `scripts/f44-e2e.py --apply` **7/7 PASS**；`scripts/f44-mutation-probe.py --apply` 的两处变异
 各得 exit 101 / `test result: FAILED`，按字节 + SHA-256 复原后 control exit 0。
+
+## D-65 §9.5 第 11/14 条的 CLI 消费：逐文件最近 `.infyfmt`、配置目录相对排除、显式行宽优先
+
+§9.5 已规定非 `.infy` 不处理、`.infyfmt` 只允许 `exclude`/`max_width` 且宽度只有 80/100/120，
+却没有规定配置发现范围、排除 glob 的基准目录、CLI 与配置冲突时谁优先，也没有给配置错误分配诊断码。
+F45 把既有 `fmt::check_file`/`InfyfmtConfig` 接进真实 CLI，并定死以下规则：
+
+1. **跳过发生在读源码之前。** 显式非 `.infy` 与命中排除的 `.infy` 只在 stderr 打 `N-:` 通知，
+   不读源码、不词法/语法解析、不写盘，也不产诊断；全部目标被跳过时 exit 0。跳过项不计入
+   D-64 的 stdout 多文件守卫，因此一个排除项加一个保留文件仍可输出那一份规范字节。
+2. **每个目标文件独立取最近配置。** 从文件父目录向上查找第一个 `.infyfmt`；无参数 module 调用
+   按 module 内每个文件分别查找，子目录配置覆盖父配置。排除 glob 相对配置所在目录匹配，路径
+   统一用 `/`；无配置时沿用 `FmtOptions` 默认值。
+3. **行宽优先级固定为显式 CLI > 配置 > 默认 100。** `--max-width 80|100|120` 覆盖最近配置；
+   未给 CLI 时才用配置的 `max_width`。配置只接受规范的两个键，宽度仍封闭为三档。
+4. **配置错误是无码配置错误 / exit 1。** 不为 `.infyfmt` 新增或挪用诊断码；非法 CLI 宽度也从
+   语法诊断 `E-0053` 更正为普通配置错误。所有目标先加载并校验配置，再开始任何写入，避免
+   多目标在一份坏配置出现后部分写盘。
+5. **`--check` 与写入/default 模式各走既有真实入口。** `--check` 调用 `fmt::check_file`，
+   default/`-w` 调用 `fmt::format_file`；D-64 的纯 stdout、只有 `-w` 写盘规则不变。
+
+锁点 = `fmt::tests::{check_skips_non_infy_without_diagnostics, check_skips_excluded_infy_without_diagnostics}`
+与 `cli::tests::{fmt_explicit_non_infy_path_is_skipped_without_writing, fmt_loads_nearest_infyfmt_and_cli_width_overrides_it}`。
+release `scripts/f45-e2e.py --apply` **18/18 PASS**；`scripts/f45-mutation-probe.py --apply`
+三处变异各得 exit 101 / `test result: FAILED`，按字节 + SHA-256 复原后 control exit 0。
 
 ## D-52 §4.1 的显式判别式在 AST 里存什么、超宽之后由哪一层报 `E-0042`、格式化器打印什么，规范都没写：F10/F51 轮的四处定死
 

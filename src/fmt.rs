@@ -5227,6 +5227,25 @@ fn a() {}\n";
     }
 
     #[test]
+    fn check_skips_non_infy_without_diagnostics() {
+        let mut s = Sources::default();
+        let f = s.add("t/notes.txt".to_string(), "hello".to_string());
+        let mut h = Handler::default();
+        assert_eq!(check_file(&s, f, &mut h, &FmtOptions::default()), FmtStatus::NotInfy);
+        assert!(h.diags.is_empty(), "{:?}", h.diags);
+    }
+
+    #[test]
+    fn check_skips_excluded_infy_without_diagnostics() {
+        let opts = FmtOptions { exclude: vec!["gen/**".to_string()], ..FmtOptions::default() };
+        let mut s = Sources::default();
+        let f = s.add("gen/deep/x.infy".to_string(), "not valid source".to_string());
+        let mut h = Handler::default();
+        assert_eq!(check_file(&s, f, &mut h, &opts), FmtStatus::Excluded);
+        assert!(h.diags.is_empty(), "{:?}", h.diags);
+    }
+
+    #[test]
     fn infyfmt_admits_only_two_keys() {
         let ok = InfyfmtConfig::parse("exclude = [\"gen/**\", \"x.infy\"]\nmax_width = 80\n").unwrap();
         assert_eq!(ok.max_width, Some(80));

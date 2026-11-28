@@ -1802,19 +1802,15 @@ fn pkg_root(positional: &[String]) -> Option<PathBuf> {
 fn fmt_cmd(positional: &[String], in_place: bool, check_only: bool, max_width: Option<String>) -> i32 {
     let width = match max_width {
         Some(w) => match w.parse::<u32>() {
-            Ok(v @ (80 | 100 | 120)) => v,
+            Ok(v @ (80 | 100 | 120)) => Some(v),
             _ => {
-                eprintln!("error[E-0053]: max_width 只允许 80/100/120 三档（§9.5 第 14 条）");
-                return exit::DIAGNOSED;
+                eprintln!("error: max_width 只允许 80/100/120 三档（§9.5 第 14 条）");
+                return exit::GENERIC;
             }
         },
-        None => 100,
+        None => None,
     };
-    let mut opts = crate::fmt::FmtOptions::default();
-    opts.max_width = width;
-    opts.in_place = in_place;
-    opts.check = check_only;
-    let targets: Vec<PathBuf> = if positional.is_empty() {
+    let paths: Vec<PathBuf> = if positional.is_empty() {
         match find_module_root(None) {
             Some(root) => fmt_targets(&[root.to_string_lossy().into_owned()]),
             None => {
@@ -1825,35 +1821,64 @@ fn fmt_cmd(positional: &[String], in_place: bool, check_only: bool, max_width: O
     } else {
         fmt_targets(positional)
     };
-    if targets.is_empty() {
+    if paths.is_empty() {
         eprintln!("error: `{}` 下没有 .infy 文件（§9.5 第 11 条只处理 `.infy`）", positional.join("`, `"));
         return exit::GENERIC;
     }
+    let mut targets = match fmt_targets_with_options(&paths, width) {
+        Ok(targets) => targets,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return exit::GENERIC;
+        }
+    };
+    targets.retain(|target| {
+        if !crate::fmt::is_infy_path(&target.display) {
+            eprintln!("N-: skipped {}：不是 .infy 文件（§9.5 第 11 条）", target.path.display());
+            false
+        } else if target.opts.exclude.iter().any(|g| crate::fmt::glob_matches(g, &target.display)) {
+            eprintln!("N-: excluded {}：命中 .infyfmt exclude", target.path.display());
+            false
+        } else {
+            true
+        }
+    });
     let to_stdout = !in_place && !check_only;
     if to_stdout && targets.len() != 1 {
+        if targets.is_empty() {
+            return exit::OK;
+        }
         eprintln!("error: `infy fmt` 不带 `-w` 时只把一个文件的规范字节写到 stdout；多文件请加 `-w` 或逐个指定文件");
         return exit::GENERIC;
     }
     let mut changed = 0;
     let mut failures = 0;
-    for t in targets {
-        let text = match std::fs::read_to_string(&t) {
+    for target in targets {
+        let text = match std::fs::read_to_string(&target.path) {
             Ok(x) => x,
             Err(e) => {
-                eprintln!("error: 无法读取 {}: {e}", t.display());
+                eprintln!("error: 无法读取 {}: {e}", target.path.display());
                 failures += 1;
                 continue;
             }
         };
         let mut sources = Sources::default();
-        let display = t.to_string_lossy().replace('\\', "/");
-        let id = sources.add(display, text);
+        let id = sources.add(target.display.clone(), text);
         let mut handler = Handler::default();
-        let lexed = lexer::lex_file(&sources, id, &mut handler);
-        let pf = parser::parse(&sources, id, &lexed, &mut handler);
-        let mut files: BTreeMap<FileId, ParsedFile> = BTreeMap::new();
-        files.insert(id, pf);
-        let out = crate::fmt::format_file(&sources, id, &mut handler, &opts);
+        if check_only {
+            match crate::fmt::check_file(&sources, id, &mut handler, &target.opts) {
+                crate::fmt::FmtStatus::Canonical => {}
+                crate::fmt::FmtStatus::NeedsFormatting => {
+                    changed += 1;
+                    println!("would reformat: {}", target.path.display());
+                }
+                crate::fmt::FmtStatus::Failed => failures += 1,
+                _ => unreachable!(),
+            }
+            eprint!("{}", handler.render(&sources));
+            continue;
+        }
+        let out = crate::fmt::format_file(&sources, id, &mut handler, &target.opts);
         eprint!("{}", handler.render(&sources));
         if !handler.diags.is_empty() {
             failures += 1;
@@ -1865,14 +1890,10 @@ fn fmt_cmd(positional: &[String], in_place: bool, check_only: bool, max_width: O
                 if differs {
                     changed += 1;
                 }
-                if check_only {
+                if in_place {
                     if differs {
-                        println!("would reformat: {}", t.display());
-                    }
-                } else if in_place {
-                    if differs {
-                        if let Err(e) = std::fs::write(&t, bytes) {
-                            eprintln!("error: 无法写 {}: {e}", t.display());
+                        if let Err(e) = std::fs::write(&target.path, bytes) {
+                            eprintln!("error: 无法写 {}: {e}", target.path.display());
                             failures += 1;
                         }
                     }
@@ -1898,6 +1919,75 @@ fn fmt_cmd(positional: &[String], in_place: bool, check_only: bool, max_width: O
         println!("{changed} file(s) formatted");
     }
     exit::OK
+}
+
+struct FmtTarget {
+    path: PathBuf,
+    display: String,
+    opts: crate::fmt::FmtOptions,
+}
+
+fn fmt_targets_with_options(paths: &[PathBuf], width: Option<u32>) -> Result<Vec<FmtTarget>, String> {
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        let mut opts = crate::fmt::FmtOptions::default();
+        let absolute = absolute_fmt_path(path)?;
+        let config = nearest_fmt_config(&absolute)?;
+        let display = if let Some((root, config)) = &config {
+            config.apply_to(&mut opts);
+            absolute.strip_prefix(root).unwrap_or(&absolute).to_string_lossy().replace('\\', "/")
+        } else {
+            path.to_string_lossy().replace('\\', "/")
+        };
+        if let Some(width) = width {
+            opts.max_width = width;
+        }
+        opts.in_place = false;
+        opts.check = false;
+        opts.validate().map_err(|message| format!("{}：{message}", path.display()))?;
+        out.push(FmtTarget { path: path.clone(), display, opts });
+    }
+    Ok(out)
+}
+
+fn absolute_fmt_path(path: &Path) -> Result<PathBuf, String> {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map_err(|e| format!("无法读取当前目录：{e}"))?.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    Ok(normalized)
+}
+
+fn nearest_fmt_config(path: &Path) -> Result<Option<(PathBuf, crate::fmt::InfyfmtConfig)>, String> {
+    let mut dir = absolute_fmt_path(path)?;
+    dir.pop();
+    loop {
+        let candidate = dir.join(".infyfmt");
+        match std::fs::read_to_string(&candidate) {
+            Ok(text) => {
+                let config = crate::fmt::InfyfmtConfig::parse(&text).map_err(|errors| {
+                    format!("{}：{}", candidate.display(), errors.join("；"))
+                })?;
+                return Ok(Some((dir, config)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("无法读取 {}：{e}", candidate.display())),
+        }
+        if !dir.pop() {
+            return Ok(None);
+        }
+    }
 }
 
 /// What `infy fmt` formats for each path it was given (§13.4/§9.5): a directory contributes every
@@ -4515,6 +4605,37 @@ fn main() { }
         );
         assert_eq!(std::fs::read(&first).expect("拒绝后仍可读"), before);
         assert_eq!(std::fs::read(&second).expect("第二文件仍可读"), second_before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fmt_explicit_non_infy_path_is_skipped_without_writing() {
+        let dir = scratch_module("cli-f45-not-infy", "", "");
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, b"hello").expect("写入非源码夹具");
+        assert_eq!(fmt_cmd(&[file.to_string_lossy().into_owned()], false, false, None), exit::OK);
+        assert_eq!(fmt_cmd(&[file.to_string_lossy().into_owned()], true, false, None), exit::OK);
+        assert_eq!(std::fs::read(&file).expect("跳过后仍可读"), b"hello");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fmt_loads_nearest_infyfmt_and_cli_width_overrides_it() {
+        let dir = scratch_module("cli-f45-config", "", "");
+        std::fs::write(dir.join(".infyfmt"), b"exclude = [\"gen/**\"]\nmax_width = 80\n").expect("写入配置");
+        std::fs::create_dir_all(dir.join("gen").join("deep")).expect("创建排除目录");
+        let excluded = dir.join("gen").join("deep").join("x.infy");
+        std::fs::write(&excluded, b"not valid source").expect("写入排除夹具");
+        let kept = dir.join("core").join("embed").join("mod.infy");
+        let targets = fmt_targets_with_options(&[excluded.clone(), kept.clone()], None).expect("配置可加载");
+        assert_eq!(targets[0].display, "gen/deep/x.infy");
+        assert_eq!(targets[0].opts.max_width, 80);
+        assert!(targets[0].opts.exclude.iter().any(|g| crate::fmt::glob_matches(g, &targets[0].display)));
+        assert_eq!(targets[1].opts.max_width, 80);
+        let overridden = fmt_targets_with_options(&[kept.clone()], Some(120)).expect("CLI 覆盖可加载");
+        assert_eq!(overridden[0].opts.max_width, 120);
+        assert_eq!(fmt_cmd(&[excluded.to_string_lossy().into_owned()], true, false, None), exit::OK);
+        assert_eq!(std::fs::read(&excluded).expect("排除文件仍可读"), b"not valid source");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
