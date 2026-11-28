@@ -244,7 +244,7 @@ release `scripts/f45-e2e.py --apply` **18/18 PASS**；`scripts/f45-mutation-prob
               "C11 **12512**、产物 **205060**、build-id `d7c4408e…370015`、节点表 7/8/9/10/16/20；C 四链全 **0**，"
               "rt **32387/0**，IFBC **180/180 ×2** + `cmp` 相同；conformance **83 = 77 Pass / 0 Fail / 6 Blocked，exit 1**。 | "
               "① 推送只调用一次 `scripts/push-branch.ps1 -Branch toolchain`，实际结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填；"
-              "② 回查覆盖本笔交付树的 run：步 7 应 **644/0**、步 8 告警 **3**、步 10 rt **32387/0**；③ 下一任务 **F46**，F72 保留未修；"
+              "② 回查覆盖本笔交付树的 run：步 7 应 **644/0**、步 8 告警 **0**（step 7 已编译并缓存，3 条 warning 出现在 test 日志）、步 10 rt **32387/0**；③ 下一任务 **F46**，F72 保留未修；"
               "④ 既有仓库卫生欠账不在本轮范围。 |\n").replace("@NOW@", stamp)
     append_after("runlog", "| cron-50 |", runlog)
 
@@ -261,8 +261,10 @@ release `scripts/f45-e2e.py --apply` **18/18 PASS**；`scripts/f45-mutation-prob
     repair("runlog", OLD_CHECK_DETAIL, NEW_CHECK_DETAIL)
     repair("backlog", OLD_BACKLOG_CHECK, NEW_BACKLOG_CHECK)
     repair("backlog", OLD_POINTER_CHECK, NEW_POINTER_CHECK)
+    repair("runlog", "步 7 应 **644/0**、步 8 告警 **3**、步 10 rt **32387/0**",
+           "步 7 应 **644/0**、步 8 告警 **0**（step 7 已编译并缓存，3 条 warning 出现在 test 日志）、步 10 rt **32387/0**")
     repair("runlog", "步 7 应 **644/0**、步 8 告警 **0**、步 10 rt **32387/0**",
-           "步 7 应 **644/0**、步 8 告警 **3**、步 10 rt **32387/0**")
+           "步 7 应 **644/0**、步 8 告警 **0**（step 7 已编译并缓存，3 条 warning 出现在 test 日志）、步 10 rt **32387/0**")
 
     changes = {key: [] for key in paths}
     failures = 0
