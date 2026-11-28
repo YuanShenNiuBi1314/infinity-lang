@@ -1829,6 +1829,11 @@ fn fmt_cmd(positional: &[String], in_place: bool, check_only: bool, max_width: O
         eprintln!("error: `{}` 下没有 .infy 文件（§9.5 第 11 条只处理 `.infy`）", positional.join("`, `"));
         return exit::GENERIC;
     }
+    let to_stdout = !in_place && !check_only;
+    if to_stdout && targets.len() != 1 {
+        eprintln!("error: `infy fmt` 不带 `-w` 时只把一个文件的规范字节写到 stdout；多文件请加 `-w` 或逐个指定文件");
+        return exit::GENERIC;
+    }
     let mut changed = 0;
     let mut failures = 0;
     for t in targets {
@@ -1856,12 +1861,25 @@ fn fmt_cmd(positional: &[String], in_place: bool, check_only: bool, max_width: O
         }
         match out {
             Some(bytes) => {
-                if bytes != sources.get(id).map(|f| f.text.clone()).unwrap_or_default() {
+                let differs = bytes != sources.get(id).map(|f| f.text.clone()).unwrap_or_default();
+                if differs {
                     changed += 1;
-                    if check_only {
+                }
+                if check_only {
+                    if differs {
                         println!("would reformat: {}", t.display());
-                    } else if let Err(e) = std::fs::write(&t, bytes) {
-                        eprintln!("error: 无法写 {}: {e}", t.display());
+                    }
+                } else if in_place {
+                    if differs {
+                        if let Err(e) = std::fs::write(&t, bytes) {
+                            eprintln!("error: 无法写 {}: {e}", t.display());
+                            failures += 1;
+                        }
+                    }
+                } else {
+                    use std::io::Write;
+                    if let Err(e) = std::io::stdout().write_all(bytes.as_bytes()) {
+                        eprintln!("error: 无法写 stdout: {e}");
                         failures += 1;
                     }
                 }
@@ -1876,7 +1894,9 @@ fn fmt_cmd(positional: &[String], in_place: bool, check_only: bool, max_width: O
         println!("{changed} file(s) are not canonical");
         return exit::DIAGNOSED;
     }
-    println!("{changed} file(s) formatted");
+    if !to_stdout {
+        println!("{changed} file(s) formatted");
+    }
     exit::OK
 }
 
@@ -4463,6 +4483,39 @@ fn main() { }
         // 仓库根不是 INFY module（往上走到盘根都没有 MODULE.infy.toml），所以无参数必须报 §5.1。
         assert_eq!(run(&argv(&["fmt", "--check"])), exit::GENERIC, "不在 module 内时 fmt 要和 check 说同一句话");
         let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn fmt_without_w_never_writes_and_w_alone_writes() {
+        let dir = scratch_module("cli-f44-pair", "", "#![infy_version = \"2.0\"]\n\npackage embed\n\nfn main() { }\n");
+        let file = dir.join("core").join("embed").join("mod.infy");
+        let original = std::fs::read(&file).expect("夹具可读");
+        assert!(original.ends_with(b"fn main() { }\n"));
+        assert_eq!(fmt_cmd(&[file.to_string_lossy().into_owned()], false, false, None), exit::OK);
+        assert_eq!(std::fs::read(&file).expect("裸 fmt 后仍可读"), original, "裸 fmt 不许写盘");
+        assert_eq!(fmt_cmd(&[file.to_string_lossy().into_owned()], true, false, None), exit::OK);
+        let formatted = std::fs::read(&file).expect("-w 后可读");
+        assert!(formatted.ends_with(b"fn main() {}\n"), "只有 -w 才把源码改成规范字节");
+        assert_ne!(formatted, original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fmt_stdout_mode_refuses_multiple_files_without_writing_any() {
+        let dir = scratch_module("cli-f44-multi", "", "#![infy_version = \"2.0\"]\n\npackage embed\n\nfn main() { }\n");
+        let first = dir.join("core").join("embed").join("mod.infy");
+        let second = dir.join("core").join("embed").join("extra.infy");
+        std::fs::write(&second, std::fs::read(&first).expect("夹具可读")).expect("复制夹具");
+        let before = std::fs::read(&first).expect("夹具可读");
+        let second_before = std::fs::read(&second).expect("第二文件可读");
+        assert_eq!(
+            fmt_cmd(&[dir.to_string_lossy().into_owned()], false, false, None),
+            exit::GENERIC,
+            "多文件默认模式必须拒绝，不能把规范源码无分隔拼到 stdout"
+        );
+        assert_eq!(std::fs::read(&first).expect("拒绝后仍可读"), before);
+        assert_eq!(std::fs::read(&second).expect("第二文件仍可读"), second_before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// §6.8 列了 `infy expand --derive Type`，但 `macro_expand` 没有按类型筛选的入口。它取值，
