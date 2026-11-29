@@ -1898,7 +1898,7 @@
 
       **F60 轮（cron-63）按验收①交付**：IFBC 新增 `0x6A ret.const k,ty`（字符串池 + 类型表两个 u32），净栈效果 `(0,0)`、终止、`ret_arity == 1`；Rust 编码/解码/装载校验与 C VM 直接构造 `unit/bool/i64/f64/str` 返回已接通，不用只构造字符串的 `push` 伪造返回。复合常量在 lowering 期显式 `E-0712`，显式零返回值 Unit/Void/Never 签名显式拒绝；`with`/`assert` 仍未实现，F60 不据此勾选它们。两侧共用 all-ops 镜像与 canonical 文本，夹具 **2083 → 2099 字节**。实测 **683 → 689 passed / 0 failed**（`btrack` 37→**40**、`ifbc` 22→**25**），F60 定向 Rust **6/0**，C 生产/替身链各 **267 asserts / 267 pass / 0 FAIL** 且 stdout 相同；3 处变异全部证红并逐字节恢复，恢复后 Rust 6/6、C 267/267 控制通过。3.13 红/绿使用真实 opcode/magic 的合成 `CodeObjDump`；本机无 3.13 解释器，**未声称真实 3.13 `.pyc` 端到端已验证**。裁定 **D-72**。
 
-- [ ] F61 **模式与 scrutinee 不符时没有精确诊断，只由臂体的使用暴露 `E-0101`**（F14 轮量到，未改）：
+- [x] F61 **模式与 scrutinee 不符时没有精确诊断，只由臂体的使用暴露 `E-0101`**（F14 轮量到，未改）：
       `enum Q { X, Y(u32) }` / `enum R { Z(u32) }` 的 `match (q) { R::Z(n) => n, _ => 0 }` **不声明** `n`
       （owner 不是 scrutinee 自己的类型 ⇒ `sema::ctor_payload` 返回 `None`），于是唯一的可观察结果是臂体里
       的 `n` 报 `E-0101 · 未声明的标识符`。同族四个形状一样只有 `E-0101`：未知 owner、未知变体名、
@@ -1911,6 +1911,7 @@
       `constructor_pattern_bindings_reach_the_arm_body` 里那条 `R::Z(n)` 断言要随之改写）。
       现状锁点：`sema::tests::constructor_pattern_bindings_reach_the_arm_body` 的"foreign owner must not bind"
       一支 + `docs/spec-deviations.md` **D-56(d)**。**不许**为了让臂体绿而放宽 `ctor_payload` 的判据。
+      **F61 轮（cron-64）交付**：新增 `E-0075`（§3.12，规范 210 + 本码 = 211），五类不匹配在模式位置精确诊断；失败绑定恢复为 `Invalid`，不产生 `E-0101`/`E-0110` 级联，`ctor_payload` owner 判据未放宽。`@` 子模式递归检查/绑定/穷尽性，枚举具名变体字段按字段名保留声明类型。实测 **689 → 693 passed / 0 failed**（`sema` 67→**71**）、release CLI **29/29**、12 处变异全部证红并逐字节恢复；tour 与 C 回归通过，conformance **85 = 79/0/6，exit 1**。结构体模式 C 生成仍未实现；两路独立审查子代理 403，未声称审查完成。裁定 **D-73**；实现与本段同一提交（HEAD）。
 
 - [ ] F62 **带载荷的用户枚举变体无法构造 ⇒ F14 打开的那一半在真实程序里仍到不了运行期**（F14 轮实测，未改）：
       `enum Q { X, Y(u32) }` 的 `let q = Q::Y(7u32);` 在阶段 [4] 报 `E-0101 · 调用未声明的函数 Y`
@@ -2443,6 +2444,11 @@
   在本轮调研中**没能定位到一手页面**（swift-guppy 两处 404、仓库搜索零命中）⇒ 不作为任何一条 G 的立论依据。
 
 ## 2. 当前指针
+
+> **cron-64 轮收尾（2026-11-29）：F61 勾 `[x]`，下一任务 F62；F72/F73/F74 仍未修**。
+> 五类模式不匹配新增 `E-0075`，失败绑定恢复为 `Invalid`，`@` 子模式与枚举具名变体字段边界已接通；owner 判据未放宽。
+> 基线 **689 → 693 passed / 0 failed**（`sema` 67→71）、check **exit 0 / 0 warning**（test target 2 条既有 warning）；release CLI **29/29**、12 处变异全部证红并恢复。tour 七连与 C 回归通过；conformance **85 = 79/0/6，exit 1**。两路独立审查子代理 403，未声称审查完成。
+> 实现与本段同一提交；推送只调用一次 `scripts/push-branch.ps1 -Branch toolchain`，实际结果以日志 VERIFY 行和独立 `gh api` 回查为准，未预填。
 
 > **cron-63 轮收尾（2026-11-29）：F60 按验收①勾 `[x]`，下一任务 F61；F72/F73/F74 仍未修**。
 > IFBC `0x6A ret.const k,ty` 已贯通 Rust 编码/装载校验、C VM 标量构造返回与双侧 canonical 比较；`with`/`assert` 未实现，不在完成范围内。

@@ -137,6 +137,7 @@ pub struct EnumInfo {
     pub vis: Visibility,
     /// variant name → (payload types, discriminant)
     pub variants: Vec<(String, Vec<Ty>, u64)>,
+    pub variant_field_names: Vec<Vec<String>>,
     pub repr_c: bool,
     pub span: Span,
 }
@@ -889,11 +890,13 @@ impl<'a> Checker<'a> {
             ItemKind::Enum { name, variants, .. } => {
                 let generics = BTreeSet::new();
                 let mut vs = Vec::new();
+                let mut field_names = Vec::new();
                 let mut next_disc = 0u64;
                 for v in variants {
                     let mut payload: Vec<Ty> = v.tuple.iter().map(|(_, t)| self.ty_from_ast(t, &generics)).collect();
-                let more: Vec<Ty> = v.struct_fields.iter().map(|f| self.ty_from_ast(&f.ty, &generics)).collect();
-                payload.extend(more);
+                    let more: Vec<Ty> = v.struct_fields.iter().map(|f| self.ty_from_ast(&f.ty, &generics)).collect();
+                    payload.extend(more);
+                    field_names.push(v.struct_fields.iter().map(|f| f.name.clone()).collect());
                     let disc = match &v.disc {
                         // §2.8 + D-25: an out-of-range discriminant is `E-0042`, never a wrap. This
                         // line used to be `v.disc.unwrap_or(next_disc as u128) as u64`, which folded
@@ -925,7 +928,7 @@ impl<'a> Checker<'a> {
                 }
                 let repr_c = it.attrs.iter().any(|a| a.name() == "repr" && a.has_ident("C"));
                 let idx = self.prog.enums.len();
-                self.prog.enums.push(EnumInfo { name: name.clone(), module: self.manifest_module.clone(), vis: it.vis.clone(), variants: vs, repr_c, span });
+                self.prog.enums.push(EnumInfo { name: name.clone(), module: self.manifest_module.clone(), vis: it.vis.clone(), variants: vs, variant_field_names: field_names, repr_c, span });
                 self.prog.by_path.insert((package.to_string(), name.clone()), ResolvedItem::Enum(idx));
             }
             ItemKind::Trait { name, items, is_unsafe, .. } => {
@@ -1496,7 +1499,7 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Match { scrut, arms } => {
                 let st = self.check_expr(scrut);
-                self.check_match(arms, &st, s.span, None);
+                let _ = self.check_match(arms, &st, s.span, None);
             }
             StmtKind::Unsafe(b) => {
                 // §4.7.5: every unsafe block must be followed by `// infy-safety:` — W-1030.
@@ -1622,10 +1625,11 @@ impl<'a> Checker<'a> {
     }
 
     /// §3.12: exhaustiveness + reachability + or-pattern binding consistency.
-    fn check_match(&mut self, arms: &[MatchArm], scrut: &Ty, span: Span, expected: Option<Ty>) {
+    fn check_match(&mut self, arms: &[MatchArm], scrut: &Ty, span: Span, expected: Option<Ty>) -> bool {
+        let mut invalid = false;
         for a in arms {
             self.push_scope();
-            self.bind_pat(&a.pat, scrut.clone());
+            invalid |= self.bind_pat(&a.pat, scrut.clone());
             if let Some(g) = &a.guard {
                 let t = self.check_expr(g);
                 if !matches!(t, Ty::Bool) && !matches!(t, Ty::Invalid) {
@@ -1689,9 +1693,10 @@ impl<'a> Checker<'a> {
         if scrut_is_enum(scrut) && has_wild && !arms.iter().any(|a| matches!(a.pat.kind, PatKind::Wildcard) && a.guard.is_none() && false) {
             self.emit("W-0070", span, "枚举 match 使用 `_` 掩盖新变体", "下游新增变体将被静默忽略", Some("§3.12：领域无关的健壮性要求".into()), Some("列全变体".into()));
         }
+        invalid
     }
 
-    fn bind_pat(&mut self, p: &Pat, ty: Ty) {
+    fn bind_pat(&mut self, p: &Pat, ty: Ty) -> bool {
         if let PatKind::Lit(Lit::Int(i)) = &p.kind {
             let got = self.int_lit_ty(i, p.span, false);
             self.check_int_in_ctx(&Expr::new(ExprKind::Lit(Lit::Int(i.clone())), p.span), &got, &ty, "模式字面量");
@@ -1700,83 +1705,179 @@ impl<'a> Checker<'a> {
             }
         }
         match &p.kind {
-            PatKind::Binding { name, .. } => self.declare(name, ty, false),
-            PatKind::Tuple(v) => {
-                for (i, sub) in v.iter().enumerate() {
-                    let t = match &ty { Ty::Tuple(ts) => ts.get(i).cloned().unwrap_or(Ty::Invalid), _ => Ty::Invalid };
-                    self.bind_pat(sub, t);
+            PatKind::Binding { name, sub, .. } => {
+                self.declare(name, ty.clone(), false);
+                match sub {
+                    Some(sub) => self.bind_pat(sub, ty),
+                    None => false,
                 }
             }
+            PatKind::Tuple(v) => {
+                let mut invalid = false;
+                for (i, sub) in v.iter().enumerate() {
+                    let t = match &ty { Ty::Tuple(ts) => ts.get(i).cloned().unwrap_or(Ty::Invalid), _ => Ty::Invalid };
+                    invalid |= self.bind_pat(sub, t);
+                }
+                invalid
+            }
             PatKind::Constructor { path, args, fields, .. } => {
+                if matches!(ty, Ty::Invalid) {
+                    self.bind_invalid_pattern(p);
+                    return true;
+                }
+                if !fields.is_empty() && path.len() >= 2 {
+                    let payload = match self.ctor_payload(path, &ty) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.pattern_mismatch(p, &ty, reason);
+                            return true;
+                        }
+                    };
+                    let owner = path[..path.len() - 1].join("::");
+                    let ei = self.prog.enum_by_name(&owner).expect("checked by ctor_payload");
+                    let variant = path.last().expect("constructor has a name");
+                    let vi = self.prog.enums[ei].variants.iter().position(|(name, _, _)| name == variant).expect("checked by ctor_payload");
+                    let names = self.prog.enums[ei].variant_field_names[vi].clone();
+                    let mut invalid = false;
+                    for (fname, sub) in fields {
+                        let t = names.iter().position(|name| name == fname).and_then(|i| payload.get(i)).cloned().unwrap_or(Ty::Invalid);
+                        invalid |= self.bind_pat(sub, t);
+                    }
+                    return invalid;
+                }
                 // §3.12: a struct pattern is `ident { pat_field }`, so its *last* segment is the
                 // struct name and fields bind by name.
                 if !fields.is_empty() {
-                    if let Some(si) = path.last().and_then(|n| self.prog.struct_by_name(n)) {
-                        for (fname, sub) in fields {
-                            let t = self.prog.structs[si].fields.iter().find(|(n, _, _)| n == fname).map(|(_, ty, _)| ty.clone()).unwrap_or(Ty::Invalid);
-                            self.bind_pat(sub, t);
-                        }
+                    let owner = path.last().cloned().unwrap_or_default();
+                    let expected = match &ty { Ty::Adt(n) | Ty::Named(n) => Some(n.as_str()), _ => None };
+                    let si = expected.filter(|n| *n == owner).and_then(|n| self.prog.struct_by_name(n));
+                    let Some(si) = si else {
+                        let reason = if self.prog.struct_by_name(&owner).is_none() {
+                            format!("未知结构体 `{owner}`")
+                        } else {
+                            format!("结构体 `{owner}` 不属于 scrutinee 类型 {}", ty.text())
+                        };
+                        self.pattern_mismatch(p, &ty, reason);
+                        return true;
+                    };
+                    let mut invalid = false;
+                    for (fname, sub) in fields {
+                        let t = self.prog.structs[si].fields.iter().find(|(n, _, _)| n == fname).map(|(_, ty, _)| ty.clone()).unwrap_or(Ty::Invalid);
+                        invalid |= self.bind_pat(sub, t);
                     }
-                    return;
+                    return invalid;
                 }
                 // A variant pattern is `Enum::Variant(pat_list)` — every segment but the last is
-                // the *owner*, the last is the *variant*. Resolving `path.last()` as an enum name
-                // instead matched nothing at all, so no constructor binding was ever declared and
-                // its own arm body reported `E-0101` on it (F14).
-                let Some(payload) = self.ctor_payload(path, &ty) else {
-                    return;
+                // the *owner*, the last is the *variant* (D-56(a)).
+                let payload = match self.ctor_payload(path, &ty) {
+                    Ok(payload) => payload,
+                    Err(reason) => {
+                        self.pattern_mismatch(p, &ty, reason);
+                        return true;
+                    }
                 };
+                let mut invalid = false;
                 for (sub, t) in args.iter().zip(payload.iter()) {
-                    self.bind_pat(sub, t.clone());
+                    invalid |= self.bind_pat(sub, t.clone());
                 }
+                invalid
             }
+            PatKind::Path(path) => self.check_path_pattern(p, path, &ty),
             PatKind::Slice(v, rest) => {
                 let inner = match &ty { Ty::Array { inner, .. } | Ty::Slice { inner } | Ty::Vec { inner } => (**inner).clone(), _ => Ty::Invalid };
+                let mut invalid = false;
                 for sub in v {
-                    self.bind_pat(sub, inner.clone());
+                    invalid |= self.bind_pat(sub, inner.clone());
                 }
                 if let Some(r) = rest {
-                    self.bind_pat(r, Ty::Vec { inner: Box::new(inner) });
+                    invalid |= self.bind_pat(r, Ty::Vec { inner: Box::new(inner) });
                 }
+                invalid
             }
             PatKind::Or(v) | PatKind::Exclude(v) => {
+                let mut invalid = false;
                 for sub in v {
-                    self.bind_pat(sub, ty.clone());
+                    invalid |= self.bind_pat(sub, ty.clone());
                 }
+                invalid
             }
             PatKind::Range { lo, hi, .. } => {
-                self.bind_pat(lo, ty.clone());
-                self.bind_pat(hi, ty.clone());
+                let mut invalid = self.bind_pat(lo, ty.clone());
+                invalid |= self.bind_pat(hi, ty.clone());
+                invalid
             }
-            _ => {}
+            _ => false,
         }
     }
 
     /// §3.12 + §4.1: the payload types a constructor pattern binds against, in the order its
-    /// sub-patterns consume them. `None` = stage [4] has no slot for this shape — unknown owner
-    /// or variant, a built-in constructor against a non-`Option`/`Result` scrut, or an owner that
-    /// is not the scrut's own type — which leaves the sub-pattern unbound and its use reporting
-    /// `E-0101` (the precise refusal these shapes still lack is F61; §3.12's `007x` family has no
-    /// "pattern does not match the scrutinee" code to borrow).
-    fn ctor_payload(&self, path: &[String], ty: &Ty) -> Option<Vec<Ty>> {
-        let last = path.last()?;
+    /// sub-patterns consume them. The owner must be the scrutinee's own type; failure is diagnosed
+    /// as `E-0075` at the pattern instead of cascading to `E-0101` in its arm body (D-73).
+    fn ctor_payload(&self, path: &[String], ty: &Ty) -> Result<Vec<Ty>, String> {
+        let last = path.last().ok_or_else(|| "构造器模式缺少名字".to_string())?;
         if path.len() >= 2 {
             let owner = path[..path.len() - 1].join("::");
             let expected = match ty {
                 Ty::Adt(n) | Ty::Named(n) => Some(n.as_str()),
                 _ => None,
             };
-            if expected.is_some() && expected != Some(owner.as_str()) {
-                return None;
+            let ei = self.prog.enum_by_name(&owner).ok_or_else(|| format!("未知枚举 `{owner}`"))?;
+            if expected != Some(owner.as_str()) {
+                return Err(format!("枚举 `{owner}` 不属于 scrutinee 类型 {}", ty.text()));
             }
-            let ei = self.prog.enum_by_name(&owner)?;
-            return self.prog.enums[ei].variants.iter().find(|(v, _, _)| v == last).map(|(_, p, _)| p.clone());
+            return self.prog.enums[ei].variants.iter().find(|(v, _, _)| v == last).map(|(_, p, _)| p.clone()).ok_or_else(|| format!("枚举 `{owner}` 没有变体 `{last}`"));
         }
         match (ty, last.as_str()) {
-            (Ty::Option { inner }, "Some") => Some(vec![(**inner).clone()]),
-            (Ty::Result { ok, .. }, "Ok") => Some(vec![(**ok).clone()]),
-            (Ty::Result { err, .. }, "Err") => Some(vec![(**err).clone()]),
-            _ => None,
+            (Ty::Option { inner }, "Some") => Ok(vec![(**inner).clone()]),
+            (Ty::Result { ok, .. }, "Ok") => Ok(vec![(**ok).clone()]),
+            (Ty::Result { err, .. }, "Err") => Ok(vec![(**err).clone()]),
+            _ => Err(format!("构造器 `{last}` 不能匹配 scrutinee 类型 {}", ty.text())),
+        }
+    }
+
+    fn check_path_pattern(&mut self, p: &Pat, path: &[String], ty: &Ty) -> bool {
+        if matches!(ty, Ty::Invalid) || path.is_empty() {
+            return false;
+        }
+        let last = &path[path.len() - 1];
+        if path.len() == 1 {
+            let matches_builtin = match (ty, last.as_str()) {
+                (Ty::Option { .. }, "Some" | "None") => true,
+                (Ty::Result { .. }, "Ok" | "Err") => true,
+                _ => false,
+            };
+            if matches!(last.as_str(), "Some" | "None" | "Ok" | "Err") && !matches_builtin {
+                self.pattern_mismatch(p, ty, format!("构造器 `{last}` 不能匹配 scrutinee 类型 {}", ty.text()));
+                return true;
+            }
+            return false;
+        }
+        let owner = path[..path.len() - 1].join("::");
+        if self.const_index(last, Some(&owner)).is_some() {
+            return false;
+        }
+        let expected = match ty { Ty::Adt(n) | Ty::Named(n) => Some(n.as_str()), _ => None };
+        let reason = match self.prog.enum_by_name(&owner) {
+            None => Some(format!("未知枚举 `{owner}`")),
+            Some(_) if expected != Some(owner.as_str()) => Some(format!("枚举 `{owner}` 不属于 scrutinee 类型 {}", ty.text())),
+            Some(ei) if !self.prog.enums[ei].variants.iter().any(|(v, _, _)| v == last) => Some(format!("枚举 `{owner}` 没有变体 `{last}`")),
+            Some(_) => None,
+        };
+        if let Some(reason) = reason {
+            self.pattern_mismatch(p, ty, reason);
+            return true;
+        }
+        false
+    }
+
+    fn pattern_mismatch(&mut self, p: &Pat, ty: &Ty, reason: String) {
+        self.emit("E-0075", p.span, "模式与 scrutinee 类型不匹配", reason, Some(format!("§3.12 + D-73：scrutinee 类型为 {}", ty.text())), Some("改用 scrutinee 自己类型的构造器、变体或结构体字段模式".into()));
+        self.bind_invalid_pattern(p);
+    }
+
+    fn bind_invalid_pattern(&mut self, p: &Pat) {
+        for name in pat_bindings(p) {
+            self.declare(&name, Ty::Invalid, false);
         }
     }
 
@@ -2231,11 +2332,14 @@ impl<'a> Checker<'a> {
             ExprKind::Match { scrut, arms } => {
                 let st = self.check_expr(scrut);
                 let expected = self.expected_ty.clone();
-                self.check_match(arms, &st, e.span, expected);
-                arms.first().and_then(|a| match &a.body {
-                    ArmBody::Expr(e) => self.prog.ty(e.span).cloned(),
-                    ArmBody::Block(b) => b.tail.as_ref().and_then(|t| self.prog.ty(t.span).cloned()),
-                }).unwrap_or(Ty::Unit)
+                if self.check_match(arms, &st, e.span, expected) {
+                    Ty::Invalid
+                } else {
+                    arms.first().map(|a| match &a.body {
+                        ArmBody::Expr(e) => self.prog.ty(e.span).cloned().unwrap_or(Ty::Invalid),
+                        ArmBody::Block(b) => b.tail.as_ref().map(|t| self.prog.ty(t.span).cloned().unwrap_or(Ty::Invalid)).unwrap_or(Ty::Unit),
+                    }).unwrap_or(Ty::Unit)
+                }
             }
             ExprKind::Block(b) => {
                 let expected = self.expected_ty.clone();
@@ -3330,8 +3434,11 @@ fn pat_bindings(p: &Pat) -> BTreeSet<String> {
 }
 fn collect_bindings(p: &Pat, out: &mut BTreeSet<String>) {
     match &p.kind {
-        PatKind::Binding { name, .. } => {
+        PatKind::Binding { name, sub, .. } => {
             out.insert(name.clone());
+            if let Some(sub) = sub {
+                collect_bindings(sub, out);
+            }
         }
         PatKind::Tuple(v) | PatKind::Or(v) | PatKind::Exclude(v) | PatKind::Slice(v, _) => {
             for x in v {
@@ -3359,6 +3466,7 @@ fn pat_depth(p: &Pat) -> usize {
         PatKind::Tuple(v) | PatKind::Or(v) | PatKind::Exclude(v) => v.iter().map(pat_depth).max().unwrap_or(0),
         PatKind::Slice(v, r) => v.iter().map(pat_depth).max().unwrap_or(0).max(r.as_ref().map(|x| pat_depth(x)).unwrap_or(0)),
         PatKind::Constructor { args, fields, .. } => args.iter().map(pat_depth).chain(fields.iter().map(|(_, x)| pat_depth(x))).max().unwrap_or(0),
+        PatKind::Binding { sub, .. } => sub.as_ref().map(|sub| pat_depth(sub)).unwrap_or(0),
         PatKind::Range { lo, hi, .. } => pat_depth(lo).max(pat_depth(hi)),
         _ => 0,
     }
@@ -3423,6 +3531,7 @@ fn arm_names_variant(p: &Pat, variant: &str) -> bool {
     match &p.kind {
         PatKind::Path(path) => path.last().map(|x| x == variant).unwrap_or(false),
         PatKind::Constructor { path, .. } => path.last().map(|x| x == variant).unwrap_or(false),
+        PatKind::Binding { sub: Some(sub), .. } => arm_names_variant(sub, variant),
         PatKind::Or(alts) => alts.iter().any(|s| arm_names_variant(s, variant)),
         _ => false,
     }
@@ -3478,6 +3587,15 @@ mod tests {
         let mut h = Handler::default();
         check_files(&sources, &mut h, "t/a", &owned, false, vec![], vec![]);
         h.diags.iter().map(|d| (d.code.clone(), d.title.clone())).collect()
+    }
+
+    fn checked(src: &str) -> Program {
+        let mut sources = Sources::default();
+        let f = sources.add("p/mod.infy".to_string(), format!("package p\n\n{src}\n"));
+        let mut h = Handler::default();
+        let lexed = lexer::lex_file(&sources, f, &mut h);
+        let pf = parser::parse(&sources, f, &lexed, &mut h);
+        check_files(&sources, &mut h, "t/p", &[(f, "t/p".to_string(), pf)], false, vec![], vec![])
     }
 
     /// The "legal program" half of a pair: a source that must produce no *error*.
@@ -4198,9 +4316,57 @@ mod tests {
         // …and a binding stays inside the arm: the arm scope is what makes the pair below a pair.
         assert!(got("enum Q { X, Y(u32) }\nfn g(q: Q) -> u32 { let z = match (q) { Q::X => 0u32, Q::Y(n) => n }; n }", "E-0101"), "the arm binding must not leak");
         clean("enum Q { X, Y(u32) }\nfn g(q: Q) -> u32 { let z = match (q) { Q::X => 0u32, Q::Y(n) => n }; z }");
-        // The owner has to be the scrut's own type: a foreign variant pattern binds nothing, so the
-        // arm body's use of `n` stays an `E-0101` rather than silently borrowing `R`'s payload.
-        assert!(got("enum Q { X, Y(u32) }\nenum R { Z(u32) }\nfn g(q: Q) -> u32 { match (q) { R::Z(n) => n, _ => 0 } }", "E-0101"), "a foreign owner must not bind");
+        // The owner has to be the scrut's own type: a foreign variant pattern is rejected at the
+        // pattern, and its binding is invalid rather than an undeclared name in the arm body.
+        assert_eq!(errors("enum Q { X, Y(u32) }\nenum R { Z(u32) }\nfn g(q: Q) -> u32 { match (q) { R::Z(n) => n, _ => 0 } }"), ["E-0075"]);
+    }
+
+    #[test]
+    fn constructor_pattern_mismatches_are_e0075_without_e0101() {
+        let bad = [
+            ("foreign owner", "enum Q { X, Y(u32) }\nenum R { Z(u32) }\nfn g(q: Q) -> u32 { match (q) { R::Z(n) => n, _ => 0 } }"),
+            ("unknown owner", "enum Q { X, Y(u32) }\nfn g(q: Q) -> u32 { match (q) { Nope::Z(n) => n, _ => 0 } }"),
+            ("unknown variant", "enum Q { X, Y(u32) }\nfn g(q: Q) -> u32 { match (q) { Q::Nope(n) => n, _ => 0 } }"),
+            ("Some on u32", "fn g(x: u32) -> u32 { match (x) { Some(n) => n, _ => 0 } }"),
+            ("None on u32", "fn g(x: u32) -> u32 { match (x) { None => 0, _ => 1 } }"),
+            ("Ok on Option", "fn g(x: Option<u32>) -> u32 { match (x) { Ok(n) => n, _ => 0 } }"),
+            ("Err on Option", "fn g(x: Option<u32>) -> u32 { match (x) { Err(n) => n, _ => 0 } }"),
+            ("struct on enum", "struct P { a: u32 }\nenum Q { X }\nfn g(q: Q) -> u32 { match (q) { P { a } => a, _ => 0 } }"),
+            ("unknown struct", "enum Q { X }\nfn g(q: Q) -> u32 { match (q) { P { a } => a, _ => 0 } }"),
+            ("unknown unit variant", "enum Q { X }\nfn g(q: Q) -> u32 { match (q) { Q::Nope => 0, _ => 1 } }"),
+            ("foreign unit variant", "enum Q { X }\nenum R { Z }\nfn g(q: Q) -> u32 { match (q) { R::Z => 0, _ => 1 } }"),
+        ];
+        for (name, src) in bad {
+            assert_eq!(errors(src), ["E-0075"], "{name}: {src}");
+        }
+        clean("enum Q { X, Y(u32) }\nenum R { Z(u32) }\nfn g(r: R) -> u32 { match (r) { R::Z(n) => n, _ => 0 } }");
+        clean("enum Q { X, Y(u32) }\nfn g(q: Q) -> u32 { match (q) { Q::Y(n) => n, _ => 0 } }");
+        clean("fn g(x: Option<u32>) -> u32 { match (x) { Some(n) => n, None => 0 } }");
+        clean("fn g(x: Result<u32, u32>) -> u32 { match (x) { Ok(n) => n, Err(e) => e } }");
+        clean("struct P { a: u32 }\nfn g(p: P) -> u32 { match (p) { P { a } => a, _ => 0 } }");
+        clean("enum Q { X }\nfn g(q: Q) -> u32 { match (q) { Q::X => 0, _ => 1 } }");
+    }
+
+    #[test]
+    fn constructor_pattern_at_bindings_recurse() {
+        assert_eq!(errors("enum Q { X, Y(u32) }\nenum R { Z(u32) }\nfn g(q: Q) -> u32 { match (q) { whole @ R::Z(n) => n, _ => 0 } }"), ["E-0075"]);
+        clean("enum Q { X, Y(u32) }\nfn g(q: Q) -> u32 { match (q) { whole @ Q::Y(n) => n, _ => 0 } }");
+        clean("enum Q { X, Y(u32) }\nfn g(q: Q) -> u32 { match (q) { whole @ Q::X => 0, whole @ Q::Y(n) => n } }");
+        assert!(got("enum Q { X, Y(u32) }\nfn g(q: Q) -> u32 { match (q) { whole @ Q::X | whole @ Q::Y(n) => 0, _ => 1 } }", "E-0072"));
+    }
+
+    #[test]
+    fn constructor_pattern_named_variant_fields_bind_by_name() {
+        let src = "enum Q { X, Y { a: u32, b: u32 } }\nfn g(q: Q) -> u32 { match (q) { Q::X => 0, Q::Y { a, b } => a } }";
+        clean(src);
+        let prog = checked(src);
+        assert_eq!(prog.enums[0].variant_field_names, vec![vec![], vec!["a".to_string(), "b".to_string()]]);
+        assert!(!prog.ty_of.values().any(|ty| matches!(ty, Ty::Invalid)), "named variant fields must retain their declared types");
+    }
+
+    #[test]
+    fn constructor_pattern_empty_arm_keeps_invalid_type() {
+        assert_eq!(errors("enum Q { X, Y(u32) }\nenum R { Z(u32) }\nfn g(q: Q) -> u32 { match (q) { R::Z(n) => {}, _ => 0 } }"), ["E-0075"]);
     }
 
     /// §3.12 + §4.1: listing `Some`+`None` (or `Ok`+`Err`) is exhaustive without a `_` arm, and a

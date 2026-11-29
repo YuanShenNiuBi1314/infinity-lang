@@ -13,6 +13,8 @@
 //! * `E-0093` is defined only in §9.6 prose (it is missing from both normative tables);
 //!   `E-0701` / `R-0702` come from the §9.3 reservation note and are kept with a `（废止）` title so
 //!   their numbers stay reserved.
+//! * `E-0075` is the implementation extension adjudicated in D-73, not a verbatim §9.3 row; its
+//!   fields record that extension.
 //! * `clause` is the section that defines the behaviour; `group` is the §9.1 interval topic, which
 //!   is what `infy conformance --category` filters on.
 
@@ -428,6 +430,15 @@ pub static ALL: &[CodeInfo] = &[
         note: "`defer { return; }`、`defer` 内 `?`",
         help: "移到普通语句",
         clause: "§3.13",
+        group: G_PAT,
+    },
+    CodeInfo {
+        code: "E-0075",
+        level: LV_E,
+        title: "模式与 scrutinee 类型不匹配",
+        note: "构造器、变体或结构体字段模式不属于 scrutinee 自己的类型",
+        help: "改用 scrutinee 对应类型的构造器、变体或字段模式",
+        clause: "§3.12",
         group: G_PAT,
     },
     // ---- 008x / 009x
@@ -2050,14 +2061,19 @@ mod tests {
     }
 
     /// §9.1 claims 210 codes; the tables carry 209 and `E-0093` comes from §9.6 prose.
+    /// F61 adds the separately adjudicated pattern-mismatch code `E-0075` (D-73).
     #[test]
     fn table_is_complete() {
         assert!(count() >= 200, "码表不完整：{}", count());
-        assert_eq!(count(), 210, "§9.1 声称 210 码");
-        assert_eq!(codes_with_prefix('E').len(), 146);
+        assert_eq!(count(), 211, "规范 210 码 + F61 的 E-0075");
+        assert_eq!(codes_with_prefix('E').len(), 147);
         assert_eq!(codes_with_prefix('W').len(), 22);
         assert_eq!(codes_with_prefix('R').len(), 40);
         assert_eq!(codes_with_prefix('N').len(), 2);
+        let pattern = lookup("E-0075").expect("F61 的 E-0075 必须在表中");
+        assert_eq!(pattern.title, "模式与 scrutinee 类型不匹配");
+        assert_eq!(pattern.clause, "§3.12");
+        assert_eq!(pattern.group, G_PAT);
     }
 
     /// `lookup` is the only accessor `diag` uses; it must round-trip for every row.
