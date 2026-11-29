@@ -157,25 +157,17 @@ def inherit_rows(path):
 
 
 def carried_section(path, header):
-    """Copy a non-opcode section of the previous table verbatim (it is not opcode-derived).
-
-    The section is annotated as *not* re-derived, so a reader at the section itself is not misled;
-    the annotation is filtered back out on the next run, which keeps re-generation idempotent.
-    """
+    """Copy a non-opcode section owned by gen-cap-sections.py, not the opcode generator."""
     text = open(path, encoding="utf-8").read()
     m = re.search(r"^\[?%s\]?" % re.escape(header), text, re.M)
     start = m.start()
     rest = text[start:]
     nxt = re.search(r"^\[[a-z]+\]", rest[len(header) + 1:], re.M)
     section = (rest[:len(header) + 1 + nxt.start()] if nxt else rest).rstrip("\n")
-    lines = [l for l in section.splitlines() if l.strip() not in NOTE_SECTION]
-    return "\n".join(lines[:1] + NOTE_SECTION + lines[1:])
-
-
-NOTE_SECTION = [
-    "# NOT re-derived from 3.13: this list is the one the 3.14 interpreter on the build host gave, and",
-    "# regenerating it is BACKLOG F59 -- opcode_contract() and the E-0713 version check cover [opcode] only.",
-]
+    lines = [l for l in section.splitlines()
+             if not l.startswith("# NOT re-derived from 3.13: this list is the one the 3.14 interpreter")
+             and not l.startswith("# regenerating it is BACKLOG F59")]
+    return "\n".join(lines)
 
 
 def main():

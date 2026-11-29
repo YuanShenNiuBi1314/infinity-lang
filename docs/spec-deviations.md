@@ -2009,3 +2009,28 @@ lock 比对"；§13.4 的 `artifact` 只列了 `info|sections`；§13.4 的退�
   与同文件其他连携关键字写在普通函数体的既有行为一致。本轮不扩大恢复策略。
 * **(d) 合法块接受两种拼写。** 规范写法 `resume` 与 BACKLOG 验收写法 `resume()` 都接受；
   空括号属于连携构造。`step(); { resume(); }` 的 AST 只含一个 `LinkageStmt::Resume`。
+## D-71 F59 的能力段契约与 builtin 推导边界
+
+§7.7.2 要求能力表来自真实工具链，但没有定义 `[builtin]`/`[import]`/`[exception]`
+的独立版本契约，也没有说明后两段哪些内容是 CPython 清单、哪些是 INFY 政策。
+F59 采用以下确定边界：
+
+* **(a) builtin 名集按发布源独立推导。** 每个 minor 从该 tag 的
+  `Python/bltinmodule.c`、`Objects/exceptions.c`、`Lib/site.py` 与
+  `Modules/_io/_iomodule.c` 提取；3.13.0 和 3.14.6 都没有 `Lib/builtins.py`，
+  不以不存在的文件为来源。3.14 规则必须精确复现本机 3.14.6 的 `dir(builtins)`，
+  不一致即拒生成。两代各 160 名且对称差为空，因此没有逐名 yes/no 差异行；
+  来源文件哈希与校准结果见 `docs/internals/cap-section-provenance.md`。
+* **(b) import 与 exception 是 INFY 政策。** `allow = ["math", "json", "itertools"]`、
+  `deny = ["numpy", "opencv", "pillow"]` 的政策集合以表内实际值为准，exception
+  `entry = ["push", "setup", "with"]` 是 INFY 支持的入口形状，不是 CPython 异常
+  清单。两代版本锁定同一套完整政策，并在表头与来源文档中明确标注。
+* **(c) 契约编译进工具链，不靠表自证。** `src/cap_sections.rs` 保存每个 minor 的
+  完整 builtin 名集与三组政策列表；`CapTable::load()` 对缺名和外来名都报
+  `E-0713`。`E-0712` 继续表示某条能力不支持，不被挪用为版本不一致。
+* **(d) 映射仍须人工 authored。** 生成器只重建名单与政策，不猜 builtin 到 IFBC
+  的映射；出现没有映射的新名字或表内存在来源名单之外的行时拒生成。
+  `table_hash` 按装载侧同一条归一规则重算。
+* **(e) 不扩大 3.13 验收声称。** 本机没有 3.13 解释器，本轮证明的是 3.13 发布源
+  推导、外部契约与装载期拒绝，不是 3.13 B 轨端到端摄取。后者仍需真实 3.13
+  解释器，按既有 F60 差额继续处理。

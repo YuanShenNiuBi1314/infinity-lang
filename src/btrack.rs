@@ -635,14 +635,15 @@ pub enum IngestErr {
     Scan(Vec<ScanViolation>),
     /// `E-0713`: interpreter or `.pyc` magic disagrees with `[b_track]` (§7.7.3).
     VersionMismatch { declared: String, observed: String, magic_declared: u32, magic_observed: u32 },
-    /// `E-0713`: a capability table does not describe the minor its file name declares (F58). The
-    /// opcode names it lacks, the ones belonging to another minor, and the numeric keys that minor
-    /// never assigned.
+    /// `E-0713`: a capability table does not describe the minor its file name declares (F58/F59).
+    /// Includes opcode names/numbers and the builtin/import/exception section contracts.
     CapVersionMismatch {
         declared: String,
         missing: Vec<String>,
         foreign: Vec<String>,
         stray_numbers: Vec<String>,
+        section_missing: Vec<String>,
+        section_foreign: Vec<String>,
     },
     /// `E-0715`: `[b_track]` has no entry for the language in use (§7.7.3).
     VersionUndeclared { lang: String },
@@ -689,7 +690,7 @@ impl IngestErr {
                 "字节码版本不匹配：清单声明 py = \"{declared}\"，实际解释器为 {observed}"
             ),
             IngestErr::CapVersionMismatch { declared, .. } => format!(
-                "能力表与声明版本不符：IFBC-CAP-{declared}.toml 的 opcode 名字集不是 {declared} 的 opcode 集"
+                "能力表与声明版本不符：IFBC-CAP-{declared}.toml 的 opcode 或能力段契约不是 {declared} 的契约"
             ),
             IngestErr::VersionUndeclared { lang } => {
                 format!("使用 @{lang} 但清单没有 [{lang} 的] b_track 版本声明")
@@ -719,7 +720,7 @@ impl IngestErr {
             IngestErr::VersionMismatch { magic_declared, magic_observed, .. } => format!(
                 ".pyc magic 期望 {magic_declared}，实际 {magic_observed}（附录 §7.7.3：magic 必须等于声明版本的期望值）"
             ),
-            IngestErr::CapVersionMismatch { missing, foreign, stray_numbers, .. } => {
+            IngestErr::CapVersionMismatch { missing, foreign, stray_numbers, section_missing, section_foreign, .. } => {
                 let list = |tag: &str, v: &[String]| {
                     if v.is_empty() {
                         return String::new();
@@ -733,7 +734,8 @@ impl IngestErr {
                     format!("{tag}：{}{more}", head.join(", "))
                 };
                 [list("该 minor 必有名缺", missing), list("别个 minor 的名", foreign),
-                 list("该 minor 没有的数值键", stray_numbers)]
+                 list("该 minor 没有的数值键", stray_numbers),
+                 list("能力段缺条目", section_missing), list("能力段外来条目", section_foreign)]
                 .into_iter()
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
@@ -753,8 +755,8 @@ impl IngestErr {
                 "infy toolchain add py --version {declared}.x，或把清单 [b_track] 改为实际版本"
             ),
             IngestErr::CapVersionMismatch { declared, .. } => format!(
-                "按 §7.7.3 用 {declared} 自己的 opcode 数值重生成该表（py 轨：scripts/gen-cap-table-py313.py），\
-                 不许改名或复用邻近 minor 的名字集"
+                "按 §7.7.3 用 {declared} 自己的数据重生成该表（opcode：scripts/gen-cap-table-py313.py；\
+                 其余能力段：scripts/gen-cap-sections.py），不许改名或复用邻近 minor 的契约"
             ),
             IngestErr::VersionUndeclared { lang } => {
                 format!("在 MODULE.infy.toml 写 [b_track] {lang} = \"<minor>\"（§7.7.3）")
@@ -1378,10 +1380,29 @@ impl CapTable {
             .filter(|o| !numbers.contains(o))
             .map(|o| CapTable::numeric_key(o))
             .collect();
-        if missing.is_empty() && foreign.is_empty() && stray_numbers.is_empty() {
+        let mut section_missing = Vec::new();
+        let mut section_foreign = Vec::new();
+        if let Some(contract) = crate::cap_sections::section_contract(lang, minor) {
+            let compare = |label: &str, expected: &[&str], actual: &[String],
+                           missing: &mut Vec<String>, foreign: &mut Vec<String>| {
+                let known: BTreeSet<&str> = expected.iter().copied().collect();
+                let present: BTreeSet<&str> = actual.iter().map(String::as_str).collect();
+                missing.extend(expected.iter().filter(|n| !present.contains(**n)).map(|n| format!("{label}:{n}")));
+                foreign.extend(actual.iter().filter(|n| !known.contains(n.as_str())).map(|n| format!("{label}:{n}")));
+            };
+            compare("[builtin]", contract.builtins,
+                    &self.builtins.keys().cloned().collect::<Vec<_>>(), &mut section_missing, &mut section_foreign);
+            compare("[import].allow", contract.allow_imports, &self.allow_imports, &mut section_missing, &mut section_foreign);
+            compare("[import].deny", contract.deny_imports, &self.deny_imports, &mut section_missing, &mut section_foreign);
+            compare("[exception].entry", contract.exception_entries, &self.exception_entries, &mut section_missing, &mut section_foreign);
+            section_missing.sort();
+            section_foreign.sort();
+        }
+        if missing.is_empty() && foreign.is_empty() && stray_numbers.is_empty()
+            && section_missing.is_empty() && section_foreign.is_empty() {
             return Ok(());
         }
-        Err(IngestErr::CapVersionMismatch { declared, missing, foreign, stray_numbers })
+        Err(IngestErr::CapVersionMismatch { declared, missing, foreign, stray_numbers, section_missing, section_foreign })
     }
 
     /// The row for an opcode: numeric key first (E.3's normative form), then the `OPNAME` alias.
@@ -5300,7 +5321,7 @@ mod tests {
             .expect_err("改名的表按 3.13 装载必须红");
         assert_eq!(e.code(), Some("E-0713"), "{e}");
         match &e {
-            IngestErr::CapVersionMismatch { declared, missing, foreign, stray_numbers } => {
+            IngestErr::CapVersionMismatch { declared, missing, foreign, stray_numbers, .. } => {
                 assert_eq!(declared, "py-3.13");
                 for n in ["BINARY_SUBSCR", "RETURN_CONST", "BUILD_CONST_KEY_MAP",
                           "LOAD_ASSERTION_ERROR", "BEFORE_WITH", "LOAD_METHOD"] {
@@ -5319,6 +5340,56 @@ mod tests {
             .check_version_contract("py", "3.14")
             .expect_err("反向改名同样要红");
         assert_eq!(back.code(), Some("E-0713"), "{back}");
+    }
+
+    #[test]
+    fn f59_builtin_section_rejects_missing_and_foreign_names() {
+        for minor in ["3.13", "3.14"] {
+            let mut c = CapTable::load("py", minor).unwrap();
+            let removed = c.builtins.remove("PythonFinalizationError").unwrap();
+            c.builtins.insert("DefinitelyNotACPythonBuiltin".into(), "-".into());
+            let e = c.check_version_contract("py", minor).unwrap_err();
+            assert_eq!(e.code(), Some("E-0713"), "{e}");
+            assert!(e.note().contains("[builtin]:PythonFinalizationError"), "{e}");
+            assert!(e.note().contains("[builtin]:DefinitelyNotACPythonBuiltin"), "{e}");
+            c.builtins.insert("PythonFinalizationError".into(), removed);
+            c.builtins.remove("DefinitelyNotACPythonBuiltin");
+            assert!(c.check_version_contract("py", minor).is_ok());
+        }
+    }
+
+    #[test]
+    fn f59_import_and_exception_policies_are_complete_and_closed() {
+        for minor in ["3.13", "3.14"] {
+            let mut c = CapTable::load("py", minor).unwrap();
+            c.allow_imports.remove(0);
+            c.deny_imports.push("foreign_package".into());
+            c.exception_entries.retain(|e| e != "with");
+            c.exception_entries.push("bare".into());
+            let e = c.check_version_contract("py", minor).unwrap_err();
+            assert_eq!(e.code(), Some("E-0713"), "{e}");
+            for needle in ["[import].allow:math", "[import].deny:foreign_package",
+                           "[exception].entry:with", "[exception].entry:bare"] {
+                assert!(e.note().contains(needle), "{needle} missing from {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn f59_contracts_are_independent_of_the_shipped_tables() {
+        let a = crate::cap_sections::section_contract("py", "3.13").unwrap();
+        let b = crate::cap_sections::section_contract("py", "3.14").unwrap();
+        assert_eq!(a.builtins.len(), 160);
+        assert_eq!(b.builtins.len(), 160);
+        assert_eq!(a.builtins, b.builtins, "两代发布件分别推导出的差集为空");
+        for minor in ["3.13", "3.14"] {
+            let c = CapTable::load("py", minor).unwrap();
+            let expected: BTreeSet<&str> = crate::cap_sections::section_contract("py", minor)
+                .unwrap().builtins.iter().copied().collect();
+            let actual: BTreeSet<&str> = c.builtins.keys().map(String::as_str).collect();
+            assert_eq!(actual, expected);
+        }
+        assert!(crate::cap_sections::section_contract("py", "3.12").is_none());
     }
 
     /// E.3 spells a numeric key `0xNN` while the loader used to compute `0x{:x}`, so every opcode below

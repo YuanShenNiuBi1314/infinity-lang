@@ -1869,7 +1869,7 @@
       仍走 `E-0712`，但方向变了 —— 从"表里根本没这一行（从未映射）"变成"表显式声明未映射"，
       出路仍按 §7.7.4，差额登记为 **F60**。顺带消掉 F28 的 py-3.13 那一半（见该条批注），lua 那一半仍开。
 
-- [ ] F59 **能力表的 `[builtin]` / `[import]` / `[exception]` 三段仍是从未核对过版本的 3.14 名单**（F58 的
+- [x] F59 **能力表的 `[builtin]` / `[import]` / `[exception]` 三段仍是从未核对过版本的 3.14 名单**（F58 的
       同一缺陷在 opcode 之外的三段上，本轮只把 `[opcode]` 修掉，剩下三段**逐字搬过来**）：
       实测 `capabilities/IFBC-CAP-py-3.13.toml` 的 `[builtin]` 段 = 旧表原样，也就是**由 3.14.6 解释器生成的
       名单**（本轮没有 3.13 的 builtins 名单，因此**既没证明它缺名、也没证明它不缺** —— 现状只能写到这一句），
@@ -1879,6 +1879,9 @@
       `Python/bltinmodule.c` 的注册宏 + `Lib/builtins.py`（若该代有），并按 F58 的做法先在**本机装得上的
       那一代**用 `dir(builtins)` 校准规则，复不出就拒生成）；② `CapTable::load()` 一并校验，缺名/外来名同样
       打 `E-0713`；③ 3.14 表与 3.13 表的 builtins 差集逐条给出"这一代有没有这个名字"的出处。
+
+      **F59 轮交付**：`scripts/gen-cap-sections.py --apply --offline` 从 CPython v3.13.0/v3.14.6 四份发布源分别推导 builtin 名集，并以本机 3.14.6 `dir(builtins)` 精确校准；两代各 160 名、对称差为空。`[import]`/`[exception]` 明标为 INFY 政策并在 `src/cap_sections.rs` 外部契约中版本锁定。`CapTable::load()` 对三段缺名/外来名均报 `E-0713`。
+      实测 **680 → 683 passed / 0 failed**（`btrack` 34→**37**）；release e2e 通过（合法 3.14 `@py` 单元产出 1062 字节 IFBC 镜像，错误 minor 被 `E-0713` 拒绝）；3 处变异均杀红，恢复后 control **3/0**。生成器四输出重复执行字节相同；3.13 未安装，未声称 3.13 端到端摄取已验证。独立代码审查子代理因远端 403 未产出结论，未声称审查完成。裁定 **D-71**。
 
 - [ ] F60 **3.13 上 `return <常量>`、`with`、`assert` 三条常见构造仍是显式未映射，缺的是 IFBC 的融合 lowering，
       不是表里的一行**（F58 重建表时逐条实测出来的差额，登记以免被读成"表修好了"）：
@@ -2438,6 +2441,11 @@
   在本轮调研中**没能定位到一手页面**（swift-guppy 两处 404、仓库搜索零命中）⇒ 不作为任何一条 G 的立论依据。
 
 ## 2. 当前指针
+
+> **cron-62 轮收尾（2026-11-29）：F59 勾 `[x]`，下一任务 F60；F72/F73/F74 仍未修**。
+> 能力表 builtin 名集按 CPython 3.13.0/3.14.6 发布源独立推导，并用本机 3.14.6 `dir(builtins)` 校准；两代各 160 名且差集为空。import/exception 明标为 INFY 政策，外部契约在装载时拒绝缺名与外来名。
+> 基线 **680 → 683 passed / 0 failed**（`btrack` 34→**37**）、check **exit 0 / 0 warning**（test target 3 条既有 warning）；release e2e 通过，3 处变异证红并复原、control **3/0**。3.13 未安装，未声称其端到端摄取已验证；独立审查子代理 403 无结论。
+> 交付提交为包含本段、F59 验收行与实现文件的同一提交；推送只调用一次 `scripts/push-branch.ps1 -Branch toolchain`，实际结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
 
 > **cron-56 轮收尾（2026-11-28）：F50 勾 `[x]`，下一任务 F52；F72 仍未修**。
 > `infy init <path>` 保留完整路径：相对路径按 CWD 解析，绝对路径直接使用；磁盘位置、stdout 的 created 路径与清单 `[module].path` 指向同一目标，Windows 反斜杠经既有 TOML 编码器原样往返。
