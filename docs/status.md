@@ -2387,4 +2387,4 @@ build-id `d7c4408e84614ac24fe0475c31e1af24c9ab27c2790c605d9e371b4fac370015`
 产物 **205951**（宿主镜像 204800 + blob 1087 + trailer 64）、build-id
 `d7c4408e84614ac24fe0475c31e1af24c9ab27c2790c605d9e371b4fac370015` 未变、
 节点表 7/8/9/10/16/20；C 四链 rt **32426/0**、IFBC **180/180 ×2**、cmp 相同；
-conformance **85 = 79 Pass / 0 Fail / 6 Blocked，exit 1**。实现提交见 RUNLOG cron-61 做账行。
+conformance **85 = 79 Pass / 0 Fail / 6 Blocked，exit 1**。实现提交 **`fcd318b372d5fe6764263942e398d454f534ee11`**。
