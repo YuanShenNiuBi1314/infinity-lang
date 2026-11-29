@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 /* ===== symbols implemented in infy_ifbc.c / infy_dyn.c but NOT declared in infy_rt.h =====
  * (header gaps reported to the front end: there is no module-unload or host-bind entry point
@@ -47,7 +48,7 @@ enum {
     OP_LEAVE = 0x45, OP_THROW = 0x46, OP_ENTER_TRY = 0x47,
     OP_CALL_STAT = 0x60, OP_CALL_VIRT = 0x61, OP_CALL_HOST = 0x62, OP_CALL_EMBED = 0x63,
     OP_RET = 0x64, OP_RET_MULTI = 0x65, OP_CLOSURE = 0x66, OP_TAILCALL = 0x67,
-    OP_IMPORT = 0x68, OP_IMPORT_ATTR = 0x69,
+    OP_IMPORT = 0x68, OP_IMPORT_ATTR = 0x69, OP_RET_CONST = 0x6A,
     OP_NEW_STR = 0x80, OP_NEW_LIST = 0x81, OP_NEW_DICT = 0x82, OP_NEW_FRAME = 0x83,
     OP_SEQ_PUSH = 0x84, OP_SEQ_LEN = 0x85, OP_SEQ_NEXT = 0x86, OP_SEQ_ITER = 0x87,
     OP_IDX_GET = 0x88, OP_IDX_SET = 0x89, OP_SLICE = 0x8A,
@@ -109,13 +110,15 @@ typedef struct { uint32_t code_off, code_len, locals, max_stack, nargs, ret_arit
     ((FDesc){ CO, CL, LOCS, STK, NA, RA, RS, NM, 0u, 0x5A5A5A5Au, FL, FK })
 typedef struct { uint32_t off, line; } LDesc;
 typedef struct { uint32_t start, end, handler; uint16_t depth, kind; } XDesc;
+typedef struct { const uint8_t* p; uint32_t n; } PTestStr;
 
 static void emit_img(Buf* out, const FDesc* funcs, uint32_t nf,
                      const uint8_t* code, uint32_t clen,
                      uint32_t ntypes, int type_reprc,
                      uint32_t nimports, int import_signed,
                      const LDesc* lines, uint32_t nl,
-                     const XDesc* excs, uint32_t nx) {
+                     const XDesc* excs, uint32_t nx,
+                     const PTestStr* strings, uint32_t nstrings) {
     /* header */
     bu_raw(out, INFY_IFBC_MAGIC, 4);
     bu_u16(out, 1);           /* ifbc_version */
@@ -179,10 +182,28 @@ static void emit_img(Buf* out, const FDesc* funcs, uint32_t nf,
     bu_u32(out, nx);
     for (uint32_t i = 0; i < nx; i++) { bu_u32(out, excs[i].start); bu_u32(out, excs[i].end); bu_u32(out, excs[i].handler); bu_u16(out, excs[i].depth); bu_u16(out, excs[i].kind); }
 
-    /* string_pool: exactly one 1-byte string "s" (index 0). */
-    bu_u32(out, 1);
-    bu_u32(out, 1);
-    bu_u8(out, 's');
+    /* string_pool: scenario images use one 1-byte string; focused tests supply exact bytes. */
+    if (!strings) {
+        bu_u32(out, 1);
+        bu_u32(out, 1);
+        bu_u8(out, 's');
+    } else {
+        bu_u32(out, nstrings);
+        for (uint32_t i = 0; i < nstrings; i++) {
+            bu_u32(out, strings[i].n);
+            bu_raw(out, strings[i].p, strings[i].n);
+        }
+    }
+}
+
+static void build_ret_const_img(Buf* out, const PTestStr* strings, uint32_t nstrings,
+                                uint32_t pool, uint32_t ty, uint32_t arity) {
+    uint8_t code[9] = { OP_RET_CONST, (uint8_t)(pool >> 24), (uint8_t)(pool >> 16),
+                        (uint8_t)(pool >> 8), (uint8_t)pool, (uint8_t)(ty >> 24),
+                        (uint8_t)(ty >> 16), (uint8_t)(ty >> 8), (uint8_t)ty };
+    FDesc f = FD(0, 9, 0, 0, 0, arity, ty < N_SCALAR_ROWS ? ty : TY_DYN, 0, 1, 0);
+    LDesc line = { 0, 1 };
+    emit_img(out, &f, 1, code, 9, N_KIND_ROWS, 0, 0, 0, &line, 1, 0, 0, strings, nstrings);
 }
 
 /* ===== scenario builder ===== */
@@ -529,7 +550,7 @@ static void build_img(Scenario s, Buf* out) {
     emit_img(out, funcs, nf_final, cb.b, (uint32_t)cb.n,
              ntypes_final, type_reprc,
              nimports_final, import_signed,
-             lines, nl, excs, nx);
+             lines, nl, excs, nx, 0, 0);
     bu_free(&cb);
 }
 
@@ -775,6 +796,102 @@ static void test_gap_ops_exec(void) {
         }
     }
     CHECK(live_objs() == base, "(gap) the gap-op runs leak nothing");
+}
+
+/* ===== F60: ret.const constructs a typed scalar and returns without operand-stack traffic ===== */
+static void test_ret_const(void) {
+    static const struct {
+        const char* label;
+        const uint8_t* text;
+        uint32_t len;
+        uint32_t ty;
+        InfyDynTag tag;
+        int64_t integer;
+        double real;
+    } valid[] = {
+        { "(ret.const) unit", (const uint8_t*)"None", 4, TY_UNIT, DY_NONE, 0, 0 },
+        { "(ret.const) true", (const uint8_t*)"true", 4, TY_BOOL, DY_BOOL, 1, 0 },
+        { "(ret.const) false", (const uint8_t*)"false", 5, TY_BOOL, DY_BOOL, 0, 0 },
+        { "(ret.const) i64 minimum", (const uint8_t*)"-9223372036854775808", 20, TY_I64, DY_INT, INT64_MIN, 0 },
+        { "(ret.const) explicit +i64", (const uint8_t*)"+42", 3, TY_I64, DY_INT, 42, 0 },
+        { "(ret.const) f64 exponent", (const uint8_t*)"-1.25e2", 7, TY_F64, DY_FLOAT, 0, -125 },
+        { "(ret.const) f64 infinity", (const uint8_t*)"+inf", 4, TY_F64, DY_FLOAT, 0, INFINITY },
+        { "(ret.const) empty str", (const uint8_t*)"", 0, TY_STR, DY_STR, 0, 0 },
+        { "(ret.const) UTF-8 str", (const uint8_t*)"\xCE\xBB", 2, TY_STR, DY_STR, 0, 0 },
+        { "(ret.const) embedded NUL str", (const uint8_t*)"a\0b", 3, TY_STR, DY_STR, 0, 0 },
+    };
+    uint64_t base = live_objs();
+    for (size_t i = 0; i < sizeof valid / sizeof valid[0]; i++) {
+        PTestStr pool = { valid[i].text, valid[i].len };
+        Buf img; bu_init(&img);
+        build_ret_const_img(&img, &pool, 1, 0, valid[i].ty, 1);
+        InfyIfbcModule* m = 0;
+        int rc = infy_ifbc_load(img.b, img.n, &m, 0, 0);
+        CHECK(rc == 0 && m != 0, valid[i].label);
+        if (m) {
+            InfyDyn* ret = 0;
+            int irc = infy_ifbc_invoke(m, 0, 0, 0, &ret, 0, infy_current_node_loc());
+            CHECK(irc == 0 && ret && ret->tag == valid[i].tag, "  scalar value has the declared dyn tag");
+            if (ret) {
+                if (valid[i].tag == DY_INT || valid[i].tag == DY_BOOL)
+                    CHECK(ret->v.i == valid[i].integer, "  integer/bool payload matches");
+                else if (valid[i].tag == DY_FLOAT)
+                    CHECK(ret->v.f == valid[i].real, "  float payload matches");
+                else if (valid[i].tag == DY_STR)
+                    CHECK(ret->v.s.n == valid[i].len && memcmp(ret->v.s.p, valid[i].text, valid[i].len) == 0,
+                          "  string bytes survive exactly");
+                infy_dyn_decr(ret);
+            }
+            infy_ifbc_module_free(m);
+        }
+        bu_free(&img);
+        CHECK(live_objs() == base, "  valid ret.const load+invoke leaks nothing");
+    }
+
+    static const struct {
+        const char* label;
+        const uint8_t* text;
+        uint32_t len;
+        uint32_t pool, ty, arity;
+        int code;
+    } bad[] = {
+        { "(ret.const reject) pool OOB", (const uint8_t*)"42", 2, 1, TY_I64, 1, R_IFBC_TYPE },
+        { "(ret.const reject) pool NONE32", (const uint8_t*)"42", 2, 0xFFFFFFFFu, TY_I64, 1, R_IFBC_TYPE },
+        { "(ret.const reject) type OOB", (const uint8_t*)"42", 2, 0, 99, 1, R_IFBC_TYPE },
+        { "(ret.const reject) type NONE32", (const uint8_t*)"42", 2, 0, 0xFFFFFFFFu, 1, R_IFBC_TYPE },
+        { "(ret.const reject) tuple type", (const uint8_t*)"42", 2, 0, TY_TUPLE, 1, R_IFBC_TYPE },
+        { "(ret.const reject) bytes type", (const uint8_t*)"42", 2, 0, TY_BYTES, 1, R_IFBC_TYPE },
+        { "(ret.const reject) unit spelling", (const uint8_t*)"none", 4, 0, TY_UNIT, 1, R_IFBC_TYPE },
+        { "(ret.const reject) bool spelling", (const uint8_t*)"True", 4, 0, TY_BOOL, 1, R_IFBC_TYPE },
+        { "(ret.const reject) int spelling", (const uint8_t*)"4x", 2, 0, TY_I64, 1, R_IFBC_TYPE },
+        { "(ret.const reject) int overflow", (const uint8_t*)"9223372036854775808", 19, 0, TY_I64, 1, R_IFBC_TYPE },
+        { "(ret.const reject) float spelling", (const uint8_t*)"1.2.3", 5, 0, TY_F64, 1, R_IFBC_TYPE },
+        { "(ret.const reject) float Infinity", (const uint8_t*)"Infinity", 8, 0, TY_F64, 1, R_IFBC_TYPE },
+        { "(ret.const reject) invalid UTF-8", (const uint8_t*)"\xC0\x80", 2, 0, TY_STR, 1, R_IFBC_TYPE },
+        { "(ret.const reject) arity zero", (const uint8_t*)"42", 2, 0, TY_I64, 0, R_IFBC_FRAME },
+        { "(ret.const reject) arity two", (const uint8_t*)"42", 2, 0, TY_I64, 2, R_IFBC_FRAME },
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        PTestStr pool = { bad[i].text, bad[i].len };
+        Buf img; bu_init(&img);
+        build_ret_const_img(&img, &pool, 1, bad[i].pool, bad[i].ty, bad[i].arity);
+        InfyIfbcModule* m = (InfyIfbcModule*)0x1;
+        int rc = infy_ifbc_load(img.b, img.n, &m, 0, 0);
+        CHECK(rc == bad[i].code, bad[i].label);
+        CHECK(m == 0, "  rejected ret.const left no module handle");
+        bu_free(&img);
+        CHECK(live_objs() == base, "  rejected ret.const leaks nothing");
+    }
+
+    PTestStr pool = { (const uint8_t*)"42", 2 };
+    Buf img; bu_init(&img);
+    build_ret_const_img(&img, &pool, 1, 0, TY_I64, 1);
+    FILE* d = mem_stream();
+    infy_ifbc_dump(img.b, img.n, d);
+    long n = 0; char* text = slurp(d, &n);
+    CHECK(strstr(text, "ret.const") != 0, "(ret.const) the dumper names 0x6A");
+    free(text); fclose(d); bu_free(&img);
+    CHECK(live_objs() == base, "(ret.const) focused tests leak nothing");
 }
 
 /* ===== D4(2) / D-41: ops the object model cannot carry load, then are refused explicitly ===== */
@@ -1213,6 +1330,7 @@ static void test_canonical_cross_check(void) {
         CHECK(count_prefix_lines(dt, "I ") > 80, "(canon) one I-line per opcode, gap ops included");
         CHECK(strstr(dt, "new.set") && strstr(dt, "seq.iter") && strstr(dt, "inst.get"),
               "(canon) the D-41 gap ops are in the shared text");
+        CHECK(strstr(dt, "ret.const") != 0, "(canon) ret.const is in the shared all-ops text");
         CHECK(strstr(dt, "sub.?") != 0, "(canon) a type operand naming no row prints `?` on both sides");
         free(dt); free(ops);
     }
@@ -1232,6 +1350,7 @@ int main(void) {
     test_linemap_warning();
     test_exec_paths();
     test_gap_ops_exec();
+    test_ret_const();
     test_model_refusal_is_explicit();
     test_merged_rejections();
     test_dump_merged_format();

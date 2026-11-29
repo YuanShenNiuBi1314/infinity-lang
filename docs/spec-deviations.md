@@ -854,7 +854,7 @@ D-38 (b)–(i) 与 D-40 把"哪侧改什么"钉死了，但没有（也无法）
 | 夹具 | 字节 | 钉住的东西 |
 | --- | --- | --- |
 | `runtime/fixtures/ifbc_rust_writer.bin` + `.can.txt` | 1031 | D4(2) 那份能被执行的镜像，两侧文本相同；且两侧**阻塞性**校验结论都为空 |
-| `runtime/fixtures/ifbc_all_ops.bin` + `.can.txt` | 2083 | 附录 D 的**全部** opcode（含 17 条间隙指令、`switch` 的内联 case 表、类型操作数越界时的 `?` 后缀）逐条文本相同 |
+| `runtime/fixtures/ifbc_all_ops.bin` + `.can.txt` | 2099（F60 起；D4(3) 为 2083） | 附录 D 的**全部** opcode（含 17 条间隙指令、`switch` 的内联 case 表、类型操作数越界时的 `?` 后缀）逐条文本相同 |
 | `runtime/fixtures/ifbc_verify_matrix.bin` + `.ver.txt` | 1890 | 每函数一个缺陷、两侧都在同一 `(code, func, off)` 报出来的 10 条：`R-0704 ×2 / R-0705 / R-0706 ×3 / R-0707 ×2 / R-0710 / R-0713` |
 
 **第一次跑就抓到的三处分叉**（前两条改 C 侧，第三条改本侧；都是"规范是唯一权威"的机械执行）：
@@ -2034,3 +2034,27 @@ F59 采用以下确定边界：
 * **(e) 不扩大 3.13 验收声称。** 本机没有 3.13 解释器，本轮证明的是 3.13 发布源
   推导、外部契约与装载期拒绝，不是 3.13 B 轨端到端摄取。后者仍需真实 3.13
   解释器，按既有 F60 差额继续处理。
+
+## D-72 F60 的 `ret.const`：CPython 3.13 `RETURN_CONST` 的融合返回契约
+
+附录 D 只有 `push` 与 `ret`，而 §7.7.2 的能力行是候选而非序列；把 CPython 3.13
+`RETURN_CONST@0x67` 映成 `push` 会丢掉返回，映成 `ret` 又会让空栈失败。本条取代 D-71
+所记的“`RETURN_CONST` 尚未映射”现状，只闭合 F60 验收①，不扩张到 `with` / `assert`。
+
+* **(a) 字节与形状。** IFBC `0x6A ret.const k,ty`，两个 u32 操作数依次为字符串池与类型表
+  索引；净栈效果 `(0,0)`，是终止指令。注意 CPython 的 `0x67` 是 `RETURN_CONST`，IFBC
+  的 `0x67` 已是 `tailcall.stat`，两者不可混用。
+* **(b) 类型与词法。** 只接受 `unit`（恰为 `None`）、`bool`（恰为 `true`/`false`）、
+  `i64`（可选单个 `+/-` 后全为 ASCII 数字且不溢出）、`f64`（十进制浮点或精确小写的
+  `inf`/`nan`，可带单个符号；不得有空白或尾随字符）、`str`（合法 UTF-8，允许嵌入 NUL）。
+  两侧装载器以同一词法拒绝不匹配字面量、`NONE32` 与越界索引，报 `R-0706`。
+* **(c) 执行语义。** C VM 直接构造 `DY_NONE/DY_BOOL/DY_INT/DY_FLOAT/DY_STR` 并通过返回
+  出参交给调用者，不 push/pop 操作数栈；不复用现有 `push`（它实际只构造 `DY_STR`）。
+  复合常量（tuple/frozenset/bytes 等）在 lowering 期显式 `E-0712`，不伪装成一条成功指令。
+* **(d) 返回形状。** `ret.const` 恰返回一个值，要求 `func_table.ret_arity == 1`，且与同一
+  函数其它返回路径一致，否则 `R-0707`。INFY 显式 `Unit/Void/Never` 签名由 `push_func`
+  记为 `ret_arity=0`（零返回值帧），因此“显式 Unit 签名 + `RETURN_CONST None`”必须由
+  lowering 自检转成 `E-0712`；不得把 Unit 常量静默降成 arity 0，也不得伪造返回成功。
+* **(e) 证据边界。** 3.13 红/绿对照使用真实发布 opcode 数值 `0x67` 与 magic 的合成
+  `CodeObjDump`；本机没有 3.13 解释器，所以不声称真实 3.13 `.pyc` 端到端已验证。
+  Rust 写入器与 C 渲染器共用 all-ops 镜像及 canonical 文本，任一 ISA 漂移都会使交叉测试失败。

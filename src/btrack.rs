@@ -2523,7 +2523,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The frame's terminator: whatever is still parked must be returned or dropped, and every
-    /// function must end on `ret`/`ret.multi`/`throw.inf` (§7.8.3 item 4).
+    /// function must end on `ret`/`ret.const`/`ret.multi`/`throw.inf` (§7.8.3 item 4).
     fn finish(&mut self) {
         let dummy = PyInstr {
             opname: "RETURN_VALUE".to_string(),
@@ -3313,12 +3313,18 @@ impl<'a> Lowerer<'a> {
                 Ok(1)
             }
             "RETURN_CONST" => {
-                self.load_const(arg, at)?;
-                if !self.stack.is_empty() {
-                    let v = self.pop(at)?;
-                    self.push_val(&v, at)?;
+                let c = self
+                    .co
+                    .const_at(arg)
+                    .cloned()
+                    .ok_or_else(|| self.err(format!("RETURN_CONST {arg}"), "常量索引越界".to_string(), at))?;
+                if matches!(c, PyConst::Tuple(_)) {
+                    self.err("RETURN_CONST", "ret.const 只接受标量常量；复合常量须显式展开后再返回".to_string(), at);
+                    return Err(());
                 }
-                self.emit(Op::Ret, &[], at)?;
+                let (text, ty) = self.const_pair(&c, at).ok_or(())?;
+                let pool = self.m.intern(&text);
+                self.emit(Op::RetConst, &[pool, ty], at)?;
                 self.terminated = true;
                 Ok(1)
             }
@@ -5720,5 +5726,75 @@ mod tests {
         assert_eq!(zip.entries[1].name, "pkg/sub/b.txt");
         assert_eq!(zip.read(&bytes, 0).unwrap(), b"AAA");
         assert_eq!(zip.read(&bytes, 1).unwrap(), b"BBBBBB");
+    }
+
+    fn f60_return_const_dump(c: PyConst) -> CodeObjDump {
+        let mut co = code_obj("__infy_unit__");
+        co.code = vec![0x67, 0];
+        co.consts = vec![c];
+        co.instrs = vec![instr("RETURN_CONST", 0x67, Some(0), "const", 0)];
+        let mut d = dump_of(co);
+        d.python_version = "3.13.0".to_string();
+        d.version_info = (3, 13, 0);
+        d.pyc_magic = 3571;
+        d.pyc_magic_hex = "f30d0d0a".to_string();
+        d
+    }
+
+    #[test]
+    fn f60_return_const_313_corpus_has_red_green_control() {
+        let d = f60_return_const_dump(PyConst::Int(42));
+        assert_eq!(d.unit_code().instrs[0].opcode, 0x67, "夹具必须真带 3.13 的 RETURN_CONST 数值");
+        let c = cap("3.13");
+        assert_eq!(c.opcode_row(0x67, "RETURN_CONST").map(String::as_str), Some("ret.const"));
+        assert!(capability_scan(&d, &c).is_empty(), "{:?}", items(&capability_scan(&d, &c)));
+        let m = lower(&d, &c, &HostSigTable::new()).unwrap_or_else(|v| panic!("{v:?}"));
+        let ins = ifbc::instructions_of(&m, 0).unwrap();
+        assert_eq!(ins.len(), 1, "RETURN_CONST 必须只发一条指令");
+        assert_eq!(ins[0].1.op, ifbc::Op::RetConst);
+        assert_eq!(m.funcs[0].max_stack, 0, "融合指令不经过操作数栈");
+
+        let mut old = c;
+        old.opcode_map.insert("0x67".to_string(), "-".to_string());
+        old.opcode_map.insert("RETURN_CONST".to_string(), "-".to_string());
+        let v = capability_scan(&d, &old);
+        assert!(v.iter().any(|x| x.code == "E-0712" && x.item == "RETURN_CONST"), "{:?}", items(&v));
+    }
+
+    #[test]
+    fn f60_return_const_refuses_a_unit_declaration_without_faking_success() {
+        let hosts = HostSigTable::new().with_unit_sig(
+            "__infy_unit__",
+            HostSig::new("__infy_unit__", &[], TyKind::Unit),
+        );
+        let v = lower(
+            &f60_return_const_dump(PyConst::None),
+            &cap("3.13"),
+            &hosts,
+        )
+        .unwrap_err();
+        assert!(v.iter().any(|x| {
+            x.code == "E-0712"
+                && x.detail.contains("R-0707")
+                && x.detail.contains("ret.const")
+        }), "{:?}", v);
+    }
+
+    #[test]
+    fn f60_return_const_lowering_covers_scalars_and_refuses_compound_constants() {
+        for c in [
+            PyConst::None,
+            PyConst::Bool(true),
+            PyConst::Int(-7),
+            PyConst::Float(1.25),
+            PyConst::Str("hello".to_string()),
+        ] {
+            let d = f60_return_const_dump(c);
+            let m = lower(&d, &cap("3.13"), &HostSigTable::new()).unwrap();
+            assert_eq!(ifbc::instructions_of(&m, 0).unwrap().len(), 1);
+        }
+        let d = f60_return_const_dump(PyConst::Tuple(vec![PyConst::Int(1)]));
+        let v = lower(&d, &cap("3.13"), &HostSigTable::new()).unwrap_err();
+        assert!(v.iter().any(|x| x.code == "E-0712" && x.item == "RETURN_CONST"), "{:?}", items(&v));
     }
 }

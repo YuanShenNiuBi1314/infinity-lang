@@ -1,4 +1,4 @@
-H 1 2 269 0 1 18 1 94 0 23 424 0
+H 1 2 269 0 1 18 1 95 0 23 432 0
 T 0 0 2 0 0 0 0
 T 1 1 3 0 0 0 0
 T 2 2 4 0 0 0 0
@@ -18,7 +18,7 @@ T 15 15 17 0 0 0 0
 T 16 16 18 0 0 0 0
 T 17 17 19 0 0 0 0
 P 0 0 1 20 1 1 3916194333 17
-F 0 21 0 422 8 7 0 1 7 0 1 22 1586579824
+F 0 21 0 431 8 7 0 1 7 0 1 22 1586579824
 I 0 0 0 nop 0
 I 0 1 1 ldl 1 7
 I 0 6 2 stl 1 7
@@ -74,45 +74,46 @@ I 0 231 102 closure.new 2 0 7
 I 0 240 103 tailcall.stat 1 0
 I 0 245 104 import 1 0
 I 0 250 105 import.attr 1 7
-I 0 255 128 new.str 1 7
-I 0 260 129 new.list 2 7 7
-I 0 269 130 new.dict 3 7 7 7
-I 0 282 131 new.frame 1 0
-I 0 287 132 seq.push 1 7
-I 0 292 133 seq.len 1 7
-I 0 297 134 seq.next 1 7
-I 0 302 135 seq.iter 1 7
-I 0 307 136 idx.get 1 7
-I 0 312 137 idx.set 1 7
-I 0 317 138 slice 1 7
-I 0 322 139 inst.get 1 7
-I 0 327 140 inst.set 1 7
-I 0 332 141 map.insert 1 7
-I 0 337 142 str.concat 1 7
-I 0 342 143 seq.concat 1 7
-I 0 347 144 ref.inc 0
-I 0 348 145 ref.dec 0
-I 0 349 146 new.tuple 1 7
-I 0 354 147 new.set 1 7
-I 0 359 148 move.out 1 7
-I 0 364 160 tag.get 0
-I 0 365 161 cast.dyn 1 7
-I 0 370 162 is.dyn 1 7
-I 0 375 163 box.dyn 0
-I 0 376 164 unbox.dyn 0
-I 0 377 165 dyn.truthy 0
-I 0 378 166 dyn.identity 0
-I 0 379 168 invoke.dynamic 1 7
-I 0 384 192 frame.enter 0
-I 0 385 193 yield 0
-I 0 386 194 yield.from 0
-I 0 387 195 frame.exit 0
-I 0 388 196 coro.resume 1 7
-I 0 393 197 coro.throw 1 7
-I 0 398 224 typeof.idx 1 7
-I 0 403 225 size_of 1 7
-I 0 408 226 align_of 1 7
-I 0 413 227 field_off 2 7 7
+I 0 255 106 ret.const 2 7 7
+I 0 264 128 new.str 1 7
+I 0 269 129 new.list 2 7 7
+I 0 278 130 new.dict 3 7 7 7
+I 0 291 131 new.frame 1 0
+I 0 296 132 seq.push 1 7
+I 0 301 133 seq.len 1 7
+I 0 306 134 seq.next 1 7
+I 0 311 135 seq.iter 1 7
+I 0 316 136 idx.get 1 7
+I 0 321 137 idx.set 1 7
+I 0 326 138 slice 1 7
+I 0 331 139 inst.get 1 7
+I 0 336 140 inst.set 1 7
+I 0 341 141 map.insert 1 7
+I 0 346 142 str.concat 1 7
+I 0 351 143 seq.concat 1 7
+I 0 356 144 ref.inc 0
+I 0 357 145 ref.dec 0
+I 0 358 146 new.tuple 1 7
+I 0 363 147 new.set 1 7
+I 0 368 148 move.out 1 7
+I 0 373 160 tag.get 0
+I 0 374 161 cast.dyn 1 7
+I 0 379 162 is.dyn 1 7
+I 0 384 163 box.dyn 0
+I 0 385 164 unbox.dyn 0
+I 0 386 165 dyn.truthy 0
+I 0 387 166 dyn.identity 0
+I 0 388 168 invoke.dynamic 1 7
+I 0 393 192 frame.enter 0
+I 0 394 193 yield 0
+I 0 395 194 yield.from 0
+I 0 396 195 frame.exit 0
+I 0 397 196 coro.resume 1 7
+I 0 402 197 coro.throw 1 7
+I 0 407 224 typeof.idx 1 7
+I 0 412 225 size_of 1 7
+I 0 417 226 align_of 1 7
+I 0 422 227 field_off 2 7 7
 L 0 0 1
 L 1 1 1
 L 2 6 1
@@ -169,44 +170,45 @@ L 52 240 1
 L 53 245 1
 L 54 250 1
 L 55 255 1
-L 56 260 1
+L 56 264 1
 L 57 269 1
-L 58 282 1
-L 59 287 1
-L 60 292 1
-L 61 297 1
-L 62 302 1
-L 63 307 1
-L 64 312 1
-L 65 317 1
-L 66 322 1
-L 67 327 1
-L 68 332 1
-L 69 337 1
-L 70 342 1
-L 71 347 1
-L 72 348 1
-L 73 349 1
-L 74 354 1
-L 75 359 1
-L 76 364 1
-L 77 365 1
-L 78 370 1
-L 79 375 1
-L 80 376 1
-L 81 377 1
-L 82 378 1
-L 83 379 1
-L 84 384 1
-L 85 385 1
-L 86 386 1
-L 87 387 1
-L 88 388 1
-L 89 393 1
-L 90 398 1
-L 91 403 1
-L 92 408 1
-L 93 413 1
+L 58 278 1
+L 59 291 1
+L 60 296 1
+L 61 301 1
+L 62 306 1
+L 63 311 1
+L 64 316 1
+L 65 321 1
+L 66 326 1
+L 67 331 1
+L 68 336 1
+L 69 341 1
+L 70 346 1
+L 71 351 1
+L 72 356 1
+L 73 357 1
+L 74 358 1
+L 75 363 1
+L 76 368 1
+L 77 373 1
+L 78 374 1
+L 79 379 1
+L 80 384 1
+L 81 385 1
+L 82 386 1
+L 83 387 1
+L 84 388 1
+L 85 393 1
+L 86 394 1
+L 87 395 1
+L 88 396 1
+L 89 397 1
+L 90 402 1
+L 91 407 1
+L 92 412 1
+L 93 417 1
+L 94 422 1
 S 0 1 75
 S 1 10 616c6c5f6f70732e7079
 S 2 4 766f6964

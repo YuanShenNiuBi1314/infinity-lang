@@ -252,6 +252,7 @@ ranges; these byte values are fixed here and shared by verifier / interpreter / 
 | 0x67 | `tailcall.stat f` | 1 | `f<func_count` | pop callee args; frame‑size legality (§5.6) |
 | 0x68 | `import idx` | 1 | `idx<n_imports` | δ (0,0): the row is a **load‑time** capability claim (§7.7.2 scan item 3); executing it is the no-op the shared table declares |
 | 0x69 | `import.attr k` | 1 | `k<n_strings` | δ (1,1); **refused at execution** (R‑0710) — no attribute map in `InfyDyn` (D‑41) |
+| 0x6A | `ret.const k,ty` | 2 | `k<n_strings`, `ty<n_types`, scalar kind and matching literal | δ (0,0) terminator; construct DY_NONE/DY_BOOL/DY_INT/DY_FLOAT/DY_STR and return without operand-stack traffic; `ret_arity==1`, consistent with every other return path (D‑72) |
 | 0x80 | `new.str k` | 1 | `k<n_strings` | push owned DY_STR |
 | 0x81 | `new.list ty,count` | 2 | `ty<n_types` | pop `count` values (left to right) → DY_LIST; `count = 0` is the empty container |
 | 0x82 | `new.dict kt,vt,count` | 3 | `kt/vt<n_types` | pop `2*count` as pairs → DY_DICT (insertion‑ordered) |
@@ -329,7 +330,9 @@ Within a function the checks run in the D.10 order (1→6), then 6b, then the ex
    immediately preceded by `guard.nonzero`, `shl`/`shr`/`shr.a` not immediately preceded by
    `guard.shift` → **R‑0706**. Which of the accepted kinds this VM can *execute* is `fam_path()`.
 4. **Frame legality** — `yield`/`yield.from`/`frame.enter`/`frame.exit` in a frame whose
-   `frame_kind != coroutine`; a `ret`/`ret.multi` arity inconsistent with `ret_arity` → **R‑0707**.
+   `frame_kind != coroutine`; a `ret`/`ret.const`/`ret.multi` arity inconsistent with `ret_arity`
+   or another return path → **R‑0707**. A `ret.const` pool/type index or scalar literal mismatch
+   is the pass-3 **R‑0706** check (D‑72).
 5. **Host signature** — a `call.host`/`call.embed` target absent from `import_table`, wrong kind,
    missing the IFABI‑signed flag, or a `sig` code outside §2 → **R‑0708**.
 6. **Boundary / tail‑call frame size** — a `tailcall.stat` to a frame whose `locals`/`max_stack`/

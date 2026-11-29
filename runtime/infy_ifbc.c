@@ -45,6 +45,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 /* --------------------------------------------------------------------------- code notes
  * R-0701 and R-0713 live in the frozen InfyRCode enum (they were file-local raw integers until
@@ -107,6 +108,86 @@ static int kind_is_numeric(uint32_t kind) {
     }
 }
 
+static int ascii_digit(uint8_t c) { return c >= '0' && c <= '9'; }
+
+static int parse_i64_literal(const uint8_t* p, size_t n, int64_t* out) {
+    size_t i = 0;
+    int neg = 0;
+    if (i < n && (p[i] == '+' || p[i] == '-')) { neg = p[i] == '-'; i++; }
+    if (i == n) return 0;
+    uint64_t limit = neg ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
+    uint64_t value = 0;
+    for (; i < n; i++) {
+        if (!ascii_digit(p[i])) return 0;
+        uint64_t d = (uint64_t)(p[i] - '0');
+        if (value > (limit - d) / 10u) return 0;
+        value = value * 10u + d;
+    }
+    if (neg && value == (uint64_t)INT64_MAX + 1u) *out = INT64_MIN;
+    else *out = neg ? -(int64_t)value : (int64_t)value;
+    return 1;
+}
+
+static int parse_f64_literal(const uint8_t* p, size_t n, double* out) {
+    size_t i = 0;
+    if (i < n && (p[i] == '+' || p[i] == '-')) i++;
+    size_t body = i, digits = 0;
+    while (i < n && ascii_digit(p[i])) { i++; digits++; }
+    if (i < n && p[i] == '.') {
+        i++;
+        while (i < n && ascii_digit(p[i])) { i++; digits++; }
+    }
+    if (!digits) {
+        if (n - body == 3 && (memcmp(p + body, "inf", 3) == 0 || memcmp(p + body, "nan", 3) == 0)) {
+            *out = memcmp(p + body, "inf", 3) == 0 ? (body && p[0] == '-' ? -INFINITY : INFINITY)
+                                                   : (body && p[0] == '-' ? -NAN : NAN);
+            return 1;
+        }
+        return 0;
+    }
+    if (i < n && (p[i] == 'e' || p[i] == 'E')) {
+        i++;
+        if (i < n && (p[i] == '+' || p[i] == '-')) i++;
+        size_t exponent = i;
+        while (i < n && ascii_digit(p[i])) i++;
+        if (i == exponent) return 0;
+    }
+    if (i != n) return 0;
+    char* text = (char*)malloc(n + 1u);
+    if (!text) return 0;
+    memcpy(text, p, n); text[n] = 0;
+    char* end = 0;
+    double value = strtod(text, &end);
+    int ok = end == text + n;
+    free(text);
+    if (!ok) return 0;
+    *out = value;
+    return 1;
+}
+
+static int utf8_literal_ok(const uint8_t* p, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        uint8_t c = p[i++];
+        if (c < 0x80) continue;
+        uint32_t cp, need;
+        if (c >= 0xC2 && c <= 0xDF) { cp = c & 0x1Fu; need = 1; }
+        else if (c >= 0xE0 && c <= 0xEF) { cp = c & 0x0Fu; need = 2; }
+        else if (c >= 0xF0 && c <= 0xF4) { cp = c & 0x07u; need = 3; }
+        else return 0;
+        if (i + need > n) return 0;
+        for (uint32_t k = 0; k < need; k++) {
+            uint8_t d = p[i++];
+            if ((d & 0xC0u) != 0x80u) return 0;
+            cp = (cp << 6) | (d & 0x3Fu);
+        }
+        if ((need == 1 && cp < 0x80u) || (need == 2 && cp < 0x800u) ||
+            (need == 3 && cp < 0x10000u) || (cp >= 0xD800u && cp <= 0xDFFFu) || cp > 0x10FFFFu)
+            return 0;
+    }
+    return 1;
+}
+
 /* =========================================================================== opcodes */
 /* D.2 constants/locals 0x00-0x1F. dup/dup2/swap share one spec row; we fix
  * dup=0x06, dup2=0x0A, swap=0x0B (0x07 pop, 0x08 ldnull, 0x09 ld.frame are pinned).
@@ -129,7 +210,7 @@ enum {
     /* D.5 calls 0x60-0x7F (0x68/0x69 = the import pair, D-38 (i) / DEV-IFBC-6) */
     OP_CALL_STAT = 0x60, OP_CALL_VIRT = 0x61, OP_CALL_HOST = 0x62, OP_CALL_EMBED = 0x63,
     OP_RET = 0x64, OP_RET_MULTI = 0x65, OP_CLOSURE_NEW = 0x66, OP_TAILCALL_STAT = 0x67,
-    OP_IMPORT = 0x68, OP_IMPORT_ATTR = 0x69,
+    OP_IMPORT = 0x68, OP_IMPORT_ATTR = 0x69, OP_RET_CONST = 0x6A,
     /* D.6 objects/memory 0x80-0x9F (0x84..0x87, 0x8B..0x8F, 0x92/0x93 = the gap ops) */
     OP_NEW_STR = 0x80, OP_NEW_LIST = 0x81, OP_NEW_DICT = 0x82, OP_NEW_FRAME = 0x83,
     OP_SEQ_PUSH = 0x84, OP_SEQ_LEN = 0x85, OP_SEQ_NEXT = 0x86, OP_SEQ_ITER = 0x87,
@@ -222,6 +303,7 @@ static const OpInfo OPS[256] = {
     [OP_CALL_HOST]  = { "call.host",   1,  0, SP_CALL_HOST },
     [OP_CALL_EMBED] = { "call.embed",  1,  0, SP_CALL_HOST },
     [OP_RET]        = { "ret",         0, -1, SP_TERMINATOR },
+    [OP_RET_CONST]  = { "ret.const",   2,  0, SP_TERMINATOR },
     [OP_RET_MULTI]  = { "ret.multi",   1,  0, SP_RET_MULTI },  /* SP_TERMINATOR-ish */
     [OP_CLOSURE_NEW]= { "closure.new", 2,  0, SP_CLOSURE },
     [OP_TAILCALL_STAT]={ "tailcall.stat",1, 0, SP_TAILCALL },
@@ -341,6 +423,42 @@ struct InfyIfbcModule {
     PStr*    strings; uint32_t n_strings;
     InfyHostThunk* thunks;   /* parallel to imports; NULL entry -> unmapped */
 };
+
+static int ret_const_value(const struct InfyIfbcModule* m, uint32_t pool, uint32_t ty, InfyDyn** out) {
+    if (pool >= m->n_strings || ty >= m->n_types) return 0;
+    PStr text = m->strings[pool];
+    uint32_t kind = m->types[ty].kind;
+    InfyDyn* value = 0;
+    int64_t integer;
+    double real;
+    switch (kind) {
+        case SIG_UNIT:
+            if (text.n != 4 || memcmp(text.p, "None", 4) != 0) return 0;
+            value = out ? infy_dyn_new(DY_NONE) : (InfyDyn*)1;
+            break;
+        case SIG_BOOL:
+            if (text.n == 4 && memcmp(text.p, "true", 4) == 0) value = out ? infy_dyn_bool(1) : (InfyDyn*)1;
+            else if (text.n == 5 && memcmp(text.p, "false", 5) == 0) value = out ? infy_dyn_bool(0) : (InfyDyn*)1;
+            else return 0;
+            break;
+        case SIG_I64:
+            if (!parse_i64_literal(text.p, text.n, &integer)) return 0;
+            value = out ? infy_dyn_int(integer) : (InfyDyn*)1;
+            break;
+        case SIG_F64:
+            if (!parse_f64_literal(text.p, text.n, &real)) return 0;
+            value = out ? infy_dyn_float(real) : (InfyDyn*)1;
+            break;
+        case SIG_STR:
+            if (!utf8_literal_ok(text.p, text.n)) return 0;
+            value = out ? infy_dyn_str((InfyStr){ text.p, text.n }) : (InfyDyn*)1;
+            break;
+        default: return 0;
+    }
+    if (!value) return 0;
+    if (out) *out = value;
+    return 1;
+}
 
 /* private dyn-model API (defined in infy_dyn.c) */
 extern InfyDyn* infy_dyn_list_new(void);
@@ -794,6 +912,13 @@ static int check_type(const struct InfyIfbcModule* m, uint32_t fi, const uint32_
                 if (o[0] >= m->n_strings) { findings_add(rep, R_IFBC_TYPE, fi, pc, "string pool index %u out of range (%u)", o[0], m->n_strings); bad_here = 1; }
                 TY_IN_RANGE(1);
                 break;
+            case OP_RET_CONST:
+                if (!ret_const_value(m, o[0], o[1], 0)) {
+                    findings_add(rep, R_IFBC_TYPE, fi, pc,
+                                 "ret.const requires a valid pool/type index and a matching unit/bool/i64/f64/str literal");
+                    bad_here = 1;
+                }
+                break;
             case OP_NEW_STR: case OP_THROW_INF: case OP_IMPORT_ATTR: case OP_INST_GET: case OP_INST_SET:
                 if (o[0] >= m->n_strings) { findings_add(rep, R_IFBC_TYPE, fi, pc, "%s: string pool index %u out of range (%u)", OPS[op].name, o[0], m->n_strings); bad_here = 1; } break;
             case OP_IMPORT:
@@ -877,10 +1002,14 @@ static int check_frame(const struct InfyIfbcModule* m, uint32_t fi, const uint32
         if (is_coro_op && f->frame_kind != INFY_FRAME_COROUTINE) {
             findings_add(rep, R_IFBC_FRAME, fi, pc, "%s in a non-coroutine frame", OPS[op].name); err = 1;
         }
-        if (op == OP_RET) {
-            int ar = 1;
+        if (op == OP_RET || op == OP_RET_CONST) {
+            uint32_t ar = 1;
+            if (op == OP_RET_CONST && f->ret_arity != ar) {
+                findings_add(rep, R_IFBC_FRAME, fi, pc, "ret.const returns one value but declared ret_arity=%u", f->ret_arity);
+                err = 1;
+            }
             if (f->flags & 1u) { /* returns a value */ }
-            if (ret_arity_seen < 0) ret_arity_seen = ar; else if (ret_arity_seen != ar) { findings_add(rep, R_IFBC_FRAME, fi, pc, "inconsistent return arity across paths"); err = 1; }
+            if (ret_arity_seen < 0) ret_arity_seen = (int)ar; else if (ret_arity_seen != (int)ar) { findings_add(rep, R_IFBC_FRAME, fi, pc, "inconsistent return arity across paths"); err = 1; }
         } else if (op == OP_RET_MULTI) {
             if (ret_arity_seen < 0) ret_arity_seen = (int)o[0]; else if (ret_arity_seen != (int)o[0]) { findings_add(rep, R_IFBC_FRAME, fi, pc, "ret.multi arity %u inconsistent with prior return", o[0]); err = 1; }
             if (o[0] != f->ret_arity) { findings_add(rep, R_IFBC_FRAME, fi, pc, "ret.multi arity %u != declared %u", o[0], f->ret_arity); err = 1; }
@@ -1481,6 +1610,14 @@ static int exec(InfyIfbcModule* m, uint32_t fi, InfyDyn** args, uint32_t nargs,
                 if (!cv) cv = infy_dyn_new(DY_NONE);
                 if (!vpush(&fr, cv)) { infy_dyn_decr(cv); code = R_IFBC_STACK; break; }
                 break;
+            }
+            case OP_RET_CONST: {
+                InfyDyn* value = 0;
+                if (!ret_const_value(m, o[0], o[1], &value)) { code = R_IFBC_INVALID; break; }
+                *out_ret = value;
+                *out_yielded = 0;
+                fr.pc = hi;
+                goto done;
             }
             case OP_RET_MULTI: {
                 uint32_t n = o[0] > 1024u ? 1024u : o[0];

@@ -58,9 +58,9 @@ PER_313 = {
     "BINARY_SUBSCR": ("idx.get",
                       "3.13 keeps x[i] as its own opcode; 3.14 folded [] into BINARY_OP, whose "
                       "'[]->idx.get' arm is the same target"),
-    "RETURN_CONST": ("-",
-                     "no fused push+ret mnemonic in appendix D; candidates in 'a|b' are alternatives, "
-                     "not sequences, so emitting 'push' alone would drop the return (fake success)"),
+    "RETURN_CONST": ("ret.const",
+                     "D-72 defines the fused typed-pool-literal return; compound constants remain "
+                     "an explicit lowering refusal rather than a fake single-instruction mapping"),
     "BUILD_CONST_KEY_MAP": ("-",
                             "needs a 'key tuple + N values' fused dict build; IFBC only has new.dict "
                             "plus per-entry map.insert, so the row cannot name one instruction"),

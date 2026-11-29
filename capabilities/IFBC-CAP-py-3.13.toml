@@ -35,7 +35,7 @@
 #   LOAD_SUPER_METHOD            = "-"       same object-model gap as LOAD_METHOD, plus super() lookup
 #   LOAD_ZERO_SUPER_ATTR         = "-"       pseudo-op used only by super() lowering; not mapped
 #   LOAD_ZERO_SUPER_METHOD       = "-"       pseudo-op used only by super() lowering; not mapped
-#   RETURN_CONST                 = "-"       no fused push+ret mnemonic in appendix D; candidates in 'a|b' are alternatives, not sequences, so emitting 'push' alone would drop the return (fake success)
+#   RETURN_CONST                 = "ret.const" D-72 defines the fused typed-pool-literal return; compound constants remain an explicit lowering refusal rather than a fake single-instruction mapping
 #   BINARY_OP arm '[]' is dropped: in 3.13 a subscript is BINARY_SUBSCR, so the case is
 #     unreachable and keeping it would claim an arm the argument domain can never produce.
 #
@@ -52,7 +52,7 @@
 lang = "cpython"
 format = "CPY-313"
 cap_version = 1
-table_hash = "sha256:7efd1dbc655e5a29c5c6ef1f513d17bf98e72a1cec6fde3d94915aeeab90b991"   # sha256 over every line that does not start with table_hash
+table_hash = "sha256:c9c2339dfd90c33776cc66f3e95421a17ce2b78e45d93746403550a453f29d7c"   # sha256 over every line that does not start with table_hash
 
 [opcode]   # scan item 1 (7.7.2)
 0x00 = "ignore"   # CACHE
@@ -157,7 +157,7 @@ table_hash = "sha256:7efd1dbc655e5a29c5c6ef1f513d17bf98e72a1cec6fde3d94915aeeab9
 0x64 = "br"   # POP_JUMP_IF_TRUE
 0x65 = "-"   # RAISE_VARARGS
 0x66 = "-"   # RERAISE
-0x67 = "-"   # RETURN_CONST
+0x67 = "ret.const"   # RETURN_CONST
 0x68 = "-"   # SEND
 0x69 = "seq.push"   # SET_ADD
 0x6a = "-"   # SET_FUNCTION_ATTRIBUTE
@@ -325,7 +325,7 @@ RAISE_VARARGS = "-"
 RERAISE = "-"
 RESERVED = "-"
 RESUME = "ignore"
-RETURN_CONST = "-"
+RETURN_CONST = "ret.const"
 RETURN_GENERATOR = "-"
 RETURN_VALUE = "ret"
 SEND = "-"

@@ -1883,7 +1883,7 @@
       **F59 轮交付**：`scripts/gen-cap-sections.py --apply --offline` 从 CPython v3.13.0/v3.14.6 四份发布源分别推导 builtin 名集，并以本机 3.14.6 `dir(builtins)` 精确校准；两代各 160 名、对称差为空。`[import]`/`[exception]` 明标为 INFY 政策并在 `src/cap_sections.rs` 外部契约中版本锁定。`CapTable::load()` 对三段缺名/外来名均报 `E-0713`。
       实测 **680 → 683 passed / 0 failed**（`btrack` 34→**37**）；release e2e 通过（合法 3.14 `@py` 单元产出 1062 字节 IFBC 镜像，错误 minor 被 `E-0713` 拒绝）；3 处变异均杀红，恢复后 control **3/0**。生成器四输出重复执行字节相同；3.13 未安装，未声称 3.13 端到端摄取已验证。独立代码审查子代理因远端 403 未产出结论，未声称审查完成。裁定 **D-71**。
 
-- [ ] F60 **3.13 上 `return <常量>`、`with`、`assert` 三条常见构造仍是显式未映射，缺的是 IFBC 的融合 lowering，
+- [x] F60 **3.13 上 `return <常量>`、`with`、`assert` 三条常见构造仍是显式未映射，缺的是 IFBC 的融合 lowering，
       不是表里的一行**（F58 重建表时逐条实测出来的差额，登记以免被读成"表修好了"）：
       `RETURN_CONST`（3.13 的 `0x67`）需要"压常量并返回"的**一条**指令，
       而附录 D 只有 `push` 与 `ret` 两条，`"a|b"` 的语法意思是**候选**（取第一个可用的）不是**序列**，
@@ -1895,6 +1895,8 @@
       配 §7.8.3 的装载自检与两侧 `cmp`；② 或走 §7.7.4 的出路：给 `with`/`assert` 出一条"改写为 A 轨 /
       `isolation="process"`"的定向 help，并把它接进 `infy explain`（G1）；③ 无论走哪条，
       `capabilities/*.toml` 的对应行必须从 `"-"` 改成真映射，且有 3.13 语料的端到端红/绿对照。
+
+      **F60 轮（cron-63）按验收①交付**：IFBC 新增 `0x6A ret.const k,ty`（字符串池 + 类型表两个 u32），净栈效果 `(0,0)`、终止、`ret_arity == 1`；Rust 编码/解码/装载校验与 C VM 直接构造 `unit/bool/i64/f64/str` 返回已接通，不用只构造字符串的 `push` 伪造返回。复合常量在 lowering 期显式 `E-0712`，显式零返回值 Unit/Void/Never 签名显式拒绝；`with`/`assert` 仍未实现，F60 不据此勾选它们。两侧共用 all-ops 镜像与 canonical 文本，夹具 **2083 → 2099 字节**。实测 **683 → 689 passed / 0 failed**（`btrack` 37→**40**、`ifbc` 22→**25**），F60 定向 Rust **6/0**，C 生产/替身链各 **267 asserts / 267 pass / 0 FAIL** 且 stdout 相同；3 处变异全部证红并逐字节恢复，恢复后 Rust 6/6、C 267/267 控制通过。3.13 红/绿使用真实 opcode/magic 的合成 `CodeObjDump`；本机无 3.13 解释器，**未声称真实 3.13 `.pyc` 端到端已验证**。裁定 **D-72**。
 
 - [ ] F61 **模式与 scrutinee 不符时没有精确诊断，只由臂体的使用暴露 `E-0101`**（F14 轮量到，未改）：
       `enum Q { X, Y(u32) }` / `enum R { Z(u32) }` 的 `match (q) { R::Z(n) => n, _ => 0 }` **不声明** `n`
@@ -2442,10 +2444,10 @@
 
 ## 2. 当前指针
 
-> **cron-62 轮收尾（2026-11-29）：F59 勾 `[x]`，下一任务 F60；F72/F73/F74 仍未修**。
-> 能力表 builtin 名集按 CPython 3.13.0/3.14.6 发布源独立推导，并用本机 3.14.6 `dir(builtins)` 校准；两代各 160 名且差集为空。import/exception 明标为 INFY 政策，外部契约在装载时拒绝缺名与外来名。
-> 基线 **680 → 683 passed / 0 failed**（`btrack` 34→**37**）、check **exit 0 / 0 warning**（test target 3 条既有 warning）；release e2e 通过，3 处变异证红并复原、control **3/0**。3.13 未安装，未声称其端到端摄取已验证；独立审查子代理 403 无结论。
-> 交付提交为包含本段、F59 验收行与实现文件的同一提交；推送只调用一次 `scripts/push-branch.ps1 -Branch toolchain`，实际结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
+> **cron-63 轮收尾（2026-11-29）：F60 按验收①勾 `[x]`，下一任务 F61；F72/F73/F74 仍未修**。
+> IFBC `0x6A ret.const k,ty` 已贯通 Rust 编码/装载校验、C VM 标量构造返回与双侧 canonical 比较；`with`/`assert` 未实现，不在完成范围内。
+> 基线 **683 → 689 passed / 0 failed**（`btrack` 37→40、`ifbc` 22→25）、check **exit 0 / 0 warning**（test target 3 条既有 warning）；F60 定向 Rust 6/0、C 两侧 267/267，三处变异证红并逐字节恢复。3.13 使用真实 opcode/magic 的合成 dump，本机无 3.13 解释器，未声称真实 `.pyc` 端到端。
+> 交付实现与本段同一提交；推送只调用一次 `scripts/push-branch.ps1 -Branch toolchain`，实际结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
 
 > **cron-56 轮收尾（2026-11-28）：F50 勾 `[x]`，下一任务 F52；F72 仍未修**。
 > `infy init <path>` 保留完整路径：相对路径按 CWD 解析，绝对路径直接使用；磁盘位置、stdout 的 created 路径与清单 `[module].path` 指向同一目标，Windows 反斜杠经既有 TOML 编码器原样往返。

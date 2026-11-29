@@ -632,6 +632,8 @@ pub enum Op {
     CallEmbed = 0x63,
     Ret = 0x64,
     RetMulti = 0x65,
+    /// D-72: a typed pool literal constructed and returned without touching the operand stack.
+    RetConst = 0x6A,
     ClosureNew = 0x66,
     TailCallStat = 0x67,
     /// §7.7.2 scan item 3 needs imports to be instructions and D has none, so they sit in D.5's
@@ -697,7 +699,7 @@ pub enum Op {
 /// the byte/width assignment this implementation makes. Printed by `disassemble`'s legend and
 /// mirrored in `docs/internals/ifbc-encoding-rust.md`, and since **D-38** it is the table both
 /// sides share (the `DEV-IFBC-*` ids below were "this side's choice" until D-38 made them law).
-pub const GROUPING: [(&str, &str); 14] = [
+pub const GROUPING: [(&str, &str); 15] = [
     ("D.2 0x06", "dup / dup2 / swap -> 0x06 dup, 0x0A dup2, 0x0B swap"),
     ("D.2 0x0A..0x1F", "unassigned gap -> 0x0E ldg, 0x0F stg (global window); 0x0C/0x0D are free now that guard.* sit at their D.3 bytes"),
     ("D.2 0x03", "ldw i,ty -> 2 operands; operand 1 is a static type annotation the executor never reads: D-38 (e)"),
@@ -706,6 +708,7 @@ pub const GROUPING: [(&str, &str); 14] = [
     ("D.3 0x27, 0x2F", "guard.nonzero, guard.shift: 0 operands, D.3's adjacency only ever inspects the previous byte: D-38 (c)"),
     ("D.4 0x43", "switch n + n inline u32 targets, length 1+4*(1+n): D-38 (h) / D-39 (the old fixed-width reading)")  ,
     ("D.5 0x68, 0x69", "import, import.attr: DEV-IFBC-6, confirmed by D-38 (i)"),
+    ("D.5 0x6A", "ret.const k,ty: typed scalar pool literal returned without operand-stack traffic: D-72"),
     ("D.6 0x81, 0x82", "new.list elem_ty,count / new.dict k_ty,v_ty,count: D.6 names the type operands only; the count is what makes the stack form decidable (D-38 addendum)"),
     ("D.6 0x83", "new.frame f: D.6 lists no operand, but a frame record must name its coroutine function (D-38 addendum)"),
     ("D.6 0x84..0x87", "seq.push, seq.len, seq.next, seq.iter: DEV-IFBC-7"),
@@ -798,6 +801,7 @@ impl Op {
             0x67 => Op::TailCallStat,
             0x68 => Op::Import,
             0x69 => Op::ImportAttr,
+            0x6A => Op::RetConst,
             0x80 => Op::NewStr,
             0x81 => Op::NewList,
             0x82 => Op::NewDict,
@@ -895,6 +899,7 @@ impl Op {
             Op::CallEmbed => "call.embed",
             Op::Ret => "ret",
             Op::RetMulti => "ret.multi",
+            Op::RetConst => "ret.const",
             Op::ClosureNew => "closure.new",
             Op::TailCallStat => "tailcall.stat",
             Op::Import => "import",
@@ -1036,9 +1041,10 @@ impl Op {
             | Op::CmpEq
             | Op::CmpNe
             | Op::Cmp => 1,
-            // two operands — `push k,ty` (D-38 (d)) and `ldw i,ty` (D-38 (e)), plus `field_off
-            // ty,field` (D-38 (g)); `new.list elem_ty,count` / `closure.new` / `enter.try`
-            Op::NewList | Op::ClosureNew | Op::EnterTry | Op::Push | Op::Ldw | Op::FieldOff => 2,
+            // two operands — `push k,ty` (D-38 (d)), `ret.const k,ty` (D-72), and `ldw i,ty`
+            // (D-38 (e)), plus `field_off ty,field` (D-38 (g)); `new.list elem_ty,count` /
+            // `closure.new` / `enter.try`
+            Op::NewList | Op::ClosureNew | Op::EnterTry | Op::Push | Op::RetConst | Op::Ldw | Op::FieldOff => 2,
             // one operand (added by this implementation, see the D.6 gap note)
             Op::NewTuple | Op::NewSet => 1,
             // two type operands plus this implementation's element count (D-38 addendum)
@@ -1060,7 +1066,7 @@ impl Op {
             // D-38 (e): `ldw i,ty` — the annotation is operand 1 and the executor never reads it.
             Op::Ldw => vec![Slot, Type],
             Op::ThrowInf | Op::NewStr | Op::ImportAttr | Op::InstGet | Op::InstSet => vec![Pool],
-            Op::Push => vec![Pool, Type],
+            Op::Push | Op::RetConst => vec![Pool, Type],
             Op::PushB | Op::TickLoop | Op::RetMulti | Op::CoroResume | Op::CoroThrow => vec![Imm],
             // D-38 addendum: D.9's mnemonic column drops the index these checks need, so the
             // mirror of `runtime/infy_ifbc.c`'s `check_type` is that they are `type_table` indices.
@@ -1142,7 +1148,7 @@ impl Op {
         use Op::*;
         match self {
             Nop | LdFrame | GuardNonzero | GuardShift | TickLoop | EnterTry | Leave | FrameEnter
-            | FrameExit | Jmp | Br | Brf | ThrowInf | Ret | RetMulti | Yield | YieldFrom
+            | FrameExit | Jmp | Br | Brf | ThrowInf | Ret | RetConst | RetMulti | Yield | YieldFrom
             | CoroResume | CoroThrow | RefDec | Import | RefInc => (0, 0),
             // D-38 (h): `switch n` pops the case index and pushes nothing (the successor is the
             // selected target or the byte after the inline table) — C's `delta = -1`.
@@ -3391,7 +3397,7 @@ fn verify_func(m: &IfbcModule, hosts: &HostSigTable, fi: usize, out: &mut Vec<Ve
                         push_block(&mut height, &mut work, t, h, out, fi, off, "switch case");
                     }
                 }
-                Op::Ret | Op::ThrowInf => {
+                Op::RetConst | Op::Ret | Op::ThrowInf => {
                     if matches!(ins.op, Op::Ret) && h < 1 {
                         push(out, VerifyViolation::new("R-0707", fi as u32, off, "ret 时操作数栈为空".to_string()));
                     }
@@ -3442,14 +3448,14 @@ fn verify_func(m: &IfbcModule, hosts: &HostSigTable, fi: usize, out: &mut Vec<Ve
 
     // ---- item 4: frame legality — the last instruction of a function must terminate it
     if let Some((off, last)) = instrs.last() {
-        if !matches!(last.op, Op::Ret | Op::RetMulti | Op::ThrowInf) {
+        if !matches!(last.op, Op::Ret | Op::RetConst | Op::RetMulti | Op::ThrowInf) {
             push(
                 out,
                 VerifyViolation::new(
                     "R-0707",
                     fi as u32,
                     *off,
-                    format!("函数以 {} 结束，未收口于 ret/ret.multi/throw.inf", last.op.base()),
+                    format!("函数以 {} 结束，未收口于 ret/ret.const/ret.multi/throw.inf", last.op.base()),
                 ),
             );
         }
@@ -3475,7 +3481,18 @@ fn verify_func(m: &IfbcModule, hosts: &HostSigTable, fi: usize, out: &mut Vec<Ve
             );
         }
         match ins.op {
-            Op::Ret => {
+            Op::Ret | Op::RetConst => {
+                if f.ret_arity != 1 && ins.op == Op::RetConst {
+                    push(
+                        out,
+                        VerifyViolation::new(
+                            "R-0707",
+                            fi as u32,
+                            *off,
+                            format!("ret.const 返回单值，但声明的 ret_arity={}", f.ret_arity),
+                        ),
+                    );
+                }
                 if ret_arity_seen < 0 {
                     ret_arity_seen = 1;
                 } else if ret_arity_seen != 1 {
@@ -3747,6 +3764,23 @@ fn effect(
     }
 }
 
+fn ret_const_literal_ok(kind: TyKind, text: &str) -> bool {
+    match kind {
+        TyKind::Unit => text == "None",
+        TyKind::Bool => text == "true" || text == "false",
+        TyKind::Int => text.strip_prefix(['+', '-']).unwrap_or(text).bytes().all(|b| b.is_ascii_digit())
+            && text.parse::<i64>().is_ok(),
+        TyKind::Float => {
+            let body = text.strip_prefix(['+', '-']).unwrap_or(text);
+            let numeric = !body.is_empty()
+                && body.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E'));
+            (numeric || body == "inf" || body == "nan") && text.parse::<f64>().is_ok()
+        }
+        TyKind::Str => true,
+        _ => false,
+    }
+}
+
 /// Item 3 (operand type vs suffix) plus the D.2 index bounds.
 fn check_operands(m: &IfbcModule, ins: &Instr, f: &FuncEntry, off: u32, fi: usize, out: &mut Vec<VerifyViolation>) {
     let kinds = ins.op.operand_kinds();
@@ -3786,6 +3820,22 @@ fn check_operands(m: &IfbcModule, ins: &Instr, f: &FuncEntry, off: u32, fi: usiz
                 }
             }
             _ => {}
+        }
+    }
+    if ins.op == Op::RetConst {
+        let pool_ok = ins.ops[0] != NONE32 && m.strings.get(ins.ops[0]).is_some();
+        let ty_ok = pool_ok && ins.ops[1] != NONE32
+            && m.ty_kind(ins.ops[1]).is_some_and(|k| ret_const_literal_ok(k, &m.strings.entries()[ins.ops[0] as usize]));
+        if !pool_ok || !ty_ok {
+            push(
+                out,
+                VerifyViolation::new(
+                    "R-0706",
+                    fi as u32,
+                    off,
+                    "ret.const 的池/类型索引必须有效，且字面量须与 unit/bool/i64/f64/str 类型相符".to_string(),
+                ),
+            );
         }
     }
     // D.3's families carry their type in operand 0. Since D-38 (c) the two guards have no operand
@@ -4712,6 +4762,87 @@ mod tests {
         assert!(b > a);
         // slots 0/1 are unit/source, then the 18 seeded scalar names, then these two
         assert_eq!(m.strings.len(), 2 + N_SCALAR_ROWS + 2);
+    }
+
+    fn f60_ret_const(text: &str, ty: TyKind, arity: u32) -> IfbcModule {
+        let mut m = IfbcModule::new_unit("CPY-313", 1, "u", "f60.py").unwrap();
+        let pool = m.intern(text);
+        let mut b = CodeBuilder::new(0);
+        b.emit(Op::RetConst, &[pool, ty as u32], Some(1)).unwrap();
+        let max_stack = b.max_stack();
+        let (off, len) = b.finish_into(&mut m);
+        m.lines.push(LineEntry { code_off: off, line: 1 });
+        m.push_func("u", off, len, 0, max_stack, &[], TyKind::Dyn, 0, F_ENTRY);
+        m.funcs[0].ret_arity = arity;
+        m.seal();
+        m
+    }
+
+    #[test]
+    fn f60_ret_const_is_one_terminating_typed_instruction() {
+        assert_eq!(Op::RetConst as u8, 0x6A);
+        assert_eq!(Op::from_byte(0x6A), Some(Op::RetConst));
+        assert_eq!(Op::RetConst.arity(), 2);
+        assert_eq!(Op::RetConst.operand_kinds(), vec![OperandKind::Pool, OperandKind::Type]);
+        assert_eq!(Op::RetConst.stack_effect(), (0, 0));
+        assert_eq!(parse_mnemonic("ret.const"), Some((Op::RetConst, None)));
+        let m = f60_ret_const("42", TyKind::Int, 1);
+        assert!(r_codes(&m).is_empty(), "{:?}", r_reports(&m));
+        assert!(disassemble(&m.encode()).contains("ret.const"));
+    }
+
+    #[test]
+    fn f60_ret_const_accepts_scalar_literals_and_checks_load_boundaries() {
+        for (text, ty) in [
+            ("None", TyKind::Unit),
+            ("true", TyKind::Bool),
+            ("false", TyKind::Bool),
+            ("-9223372036854775808", TyKind::Int),
+            ("9223372036854775807", TyKind::Int),
+            ("1.25", TyKind::Float),
+            ("inf", TyKind::Float),
+            ("hello", TyKind::Str),
+        ] {
+            let m = f60_ret_const(text, ty, 1);
+            assert!(r_codes(&m).is_empty(), "{text} / {}: {:?}", ty.suffix(), r_reports(&m));
+        }
+        for (text, ty) in [
+            ("x", TyKind::Int),
+            ("9223372036854775808", TyKind::Int),
+            ("1x", TyKind::Float),
+            ("True", TyKind::Bool),
+            ("None", TyKind::Int),
+            ("x", TyKind::List),
+        ] {
+            let m = f60_ret_const(text, ty, 1);
+            assert!(r_codes(&m).contains(&"R-0706"), "{text} / {}: {:?}", ty.suffix(), r_reports(&m));
+        }
+        for ops in [vec![NONE32, TyKind::Int as u32], vec![2, NONE32], vec![999, TyKind::Int as u32]] {
+            let mut m = f60_ret_const("42", TyKind::Int, 1);
+            let off = m.funcs[0].code_off as usize;
+            m.code[off + 1..off + 5].copy_from_slice(&ops[0].to_be_bytes());
+            m.code[off + 5..off + 9].copy_from_slice(&ops[1].to_be_bytes());
+            m.seal();
+            assert!(r_codes(&m).contains(&"R-0706"), "{ops:?}: {:?}", r_reports(&m));
+        }
+    }
+
+    #[test]
+    fn f60_ret_const_requires_scalar_return_and_agrees_with_other_return_paths() {
+        let bad = f60_ret_const("42", TyKind::Int, 2);
+        assert!(r_codes(&bad).contains(&"R-0707"), "{:?}", r_reports(&bad));
+
+        let mut m = IfbcModule::new_unit("CPY-313", 1, "u", "f60.py").unwrap();
+        let pool = m.intern("42");
+        let mut b = CodeBuilder::new(0);
+        b.emit(Op::PushB, &[1], Some(1)).unwrap();
+        b.emit(Op::Ret, &[], Some(1)).unwrap();
+        b.emit(Op::RetConst, &[pool, TyKind::Int as u32], Some(2)).unwrap();
+        let max_stack = b.max_stack();
+        let (off, len) = b.finish_into(&mut m);
+        m.push_func("u", off, len, 0, max_stack, &[], TyKind::Dyn, 0, F_ENTRY);
+        m.seal();
+        assert!(r_codes(&m).is_empty(), "{:?}", r_reports(&m));
     }
 
 }

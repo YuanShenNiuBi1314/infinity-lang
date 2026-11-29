@@ -1246,14 +1246,14 @@ header: magic "IFB1" | ifbc_version:u16 | ifabi:u16 | lang_tag:u16 | module_hash
 | 动态 | `tag.get`, `cast.dyn`, `is.dyn` | 仅 `dyn` 允许；校验器要求前置标签检查 |
 | 协程/帧 | `frame.enter`, `yield`, `yield.from`, `frame.exit` | 生成器/装饰器展开用 |
 | 异常 | `throw.inf`, `leave`, `finally.enter` | 与 `exception_table` 配对；跨边界展开受 §7.6 限制 |
-| 边界 | `ret`, `ret.multi` | `ret.multi` 必须与 INFY 侧元组返回类型逐元一致 |
+| 边界 | `ret`, `ret.const`, `ret.multi` | `ret.const` 直接返回一个类型化池标量；`ret.multi` 必须与 INFY 侧元组返回类型逐元一致 |
 
 #### 7.8.3 装载期校验器（内存安全在字节码侧的落点）
 执行任何 IFBC 前，运行时必须逐函数完成：
 1. **线性性**：每条指令边界可判定，不存在落入指令中部的跳转（`R-0704`）。
 2. **栈深度一致**：每个基本块入口栈高度唯一可推（否则 `R-0705`）。
 3. **类型一致**：每个操作数类型与指令后缀匹配（`R-0706`）。
-4. **帧合法**：`ret` 的类型与 `func_table` 声明一致；`yield` 只出现在协程帧（`R-0707`）。
+4. **帧合法**：`ret` 的类型与 `func_table` 声明一致；`ret.const k,ty` 的池与类型索引有效、标量字面量匹配 `unit/bool/i64/f64/str`，且声明的 `ret_arity == 1`，与其它返回路径一致；`yield` 只出现在协程帧（返回形状错误为 `R-0707`，池/类型/字面量错误为 `R-0706`）。
 5. **host 调用签名**：`call.host` 目标必须在 `import_table` 且签名逐元匹配 `IFABI`（`R-0708`）。
 6. **行映射完备**：每条可执行指令有 `line_map` 覆盖（缺失 → `W-0705`，不阻断）。
 校验通过前**不得**执行任何指令（UB-019）。校验是装载期一次性开销，不做"边执行边校验"。
@@ -2415,6 +2415,7 @@ Rust 的 `unsafe` 边界内也是没有保证的，INFY 照此办理是自洽的
 `0x60 call.stat f` `0x61 call.virt idx` `0x62 call.host idx` `0x63 call.embed idx`
 `0x64 ret` `0x65 ret.multi n` `0x66 closure.new code_idx, cap_n`（装箱捕获，`Rc` 引用计数）
 `0x67 tailcall.stat f`（仅在帧尺寸兼容时合法，否则装载期 `R-0709`）
+`0x6A ret.const k,ty`（从 `string_pool[k]` 构造 `type_table[ty]` 的 `unit/bool/i64/f64/str` 标量并直接返回；净栈效果 `(0,0)`，终止指令，要求 `ret_arity == 1`；复合常量不得伪装成单指令）
 `call.host` 的目标必须存在于 `import_table` 且签名字节匹配 `IFABI`（校验项 5 → `R-0708`）；跨 A 轨一律走 `call.host` 到运行时的 thunk，**不**允许直接跳外部地址（否则 §7.8.3 的线性性失去意义）。
 
 ### D.6 对象与内存（`0x80`–`0x9F`）

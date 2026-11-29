@@ -207,6 +207,7 @@ string_pool:     u32 n_strings; n_strings × { u32 len; len × byte }   # 不要
 | 0x67 | `tailcall.stat f` | 1 | func | 表定：pop `nargs`；帧尺寸五项与调用者相同，否则 `R-0707`（D-22） |
 | 0x68 | `import idx` | 1 | import | (0, 0) |
 | 0x69 | `import.attr k` | 1 | pool | (1, 1) |
+| 0x6A | `ret.const k,ty` | 2 | pool, ty | (0, 0) 终止；直接构造五类标量并返回，要求 `ret_arity==1`（D-72） |
 | 0x80 | `new.str k` | 1 | pool | (0, 1) |
 | 0x81 | `new.list ty,count` | 2 | ty, imm | 表定：pop `count`，push 1 |
 | 0x82 | `new.dict kt,vt,count` | 3 | ty, ty, imm | 表定：pop `2*count`，push 1 |
@@ -259,6 +260,7 @@ string_pool:     u32 n_strings; n_strings × { u32 len; len × byte }   # 不要
 * `D.3 0x27, 0x2F` — `guard.nonzero`/`guard.shift` 0 操作数：D.3 的邻接校验只看前一字节（D-38 (c)）
 * `D.4 0x43` — `switch n` + 内联 `n×u32`，长度 `1+4(1+n)`（D-38 (h) / D-39）
 * `D.5 0x68, 0x69` — `import`, `import.attr`：DEV-IFBC-6，D-38 (i) 转正
+* `D.5 0x6A` — `ret.const k,ty`：F60/D-72 新增的融合标量返回；五类字面量在装载期校验，执行不经过操作数栈
 * `D.6 0x81, 0x82` — `new.list elem_ty,count` / `new.dict k_ty,v_ty,count`：D.6 只点了类型操作数，
   元素个数是"栈形态可判定"的必然操作数（D-38 补充裁定；与 D-39 的 `field_off` 同一类漏项）
 * `D.6 0x83` — `new.frame f`：D.6 没写操作数，但帧记录必须指名协程函数（C 侧本就带 `f`）
