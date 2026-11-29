@@ -2960,11 +2960,14 @@ impl<'a> Cg<'a> {
         v: &crate::hir::HirVariant,
         args: &[crate::ast::CallArg],
     ) -> Result<Val, CgError> {
-        if v.payload.is_empty() && !args.is_empty() {
+        if args.len() != v.payload.len() {
             return Err(CgError::new(
                 "§4.1",
-                format!("codegen: 无载荷变体不接受实参（给了 {} 个）", args.len()),
+                format!("codegen: 变体构造实参数量不匹配：声明 {} 个，给了 {} 个", v.payload.len(), args.len()),
             ));
+        }
+        if args.iter().any(|arg| arg.name.is_some()) {
+            return Err(CgError::new("§4.1", "codegen: 变体构造只接受位置实参"));
         }
         let _ = sym;
         let mut deps = BTreeSet::new();
@@ -4594,6 +4597,13 @@ mod tests {
         assert!(t.contains("union infy_u_infy_p_Q"), "{t}");
         assert!(t.contains(".tag = 1u }"), "P::B is discriminant 1");
         assert!(t.contains("q_1.v.Y.a0"), "tuple payload is addressed as a0 (D-24): {t}");
+    }
+
+    #[test]
+    fn user_enum_constructor_call_emits_the_tag_and_union_payload() {
+        let t = emit_of("enum Q { X, Y(u32) }\nfn make() -> Q { Q::Y(7u32) }\nfn unwrap(q: Q) -> u32 { match (q) { Q::X => 0, Q::Y(n) => n } }");
+        assert!(t.contains(".tag = 1u, .v = { .Y = { .a0 = UINT32_C(7) } }"), "{t}");
+        assert!(t.contains("q_1.v.Y.a0"), "{t}");
     }
 
     /// §3.12: a constructor binding is emitted as a local that the arm body then reads. F14 kept

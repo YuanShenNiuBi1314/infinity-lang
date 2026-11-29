@@ -2908,6 +2908,64 @@ impl<'a> Checker<'a> {
         Ty::String
     }
 
+    fn check_enum_ctor(&mut self, call: &Expr, owner: &str, variant: &str, args: &[CallArg]) -> Option<Ty> {
+        let ei = self.prog.enum_by_name(owner)?;
+        let Some((_, payload, _)) = self.prog.enums[ei].variants.iter().find(|(name, _, _)| name == variant).cloned() else {
+            self.emit(
+                "E-0101",
+                call.span,
+                format!("枚举 `{owner}` 没有变体 `{variant}`"),
+                variant,
+                Some("§4.1：枚举构造器必须引用该枚举已声明的变体".into()),
+                None,
+            );
+            for arg in args {
+                self.check_expr(&arg.expr);
+            }
+            return Some(Ty::Invalid);
+        };
+        if args.len() != payload.len() {
+            self.emit(
+                "E-0900",
+                call.span,
+                format!("枚举构造器 `{owner}::{variant}` 实参数量不匹配：声明 {} 个，给了 {} 个", payload.len(), args.len()),
+                format!("{owner}::{variant}"),
+                Some("§4.1：每个载荷字段恰好对应一个位置实参".into()),
+                None,
+            );
+        }
+        for (index, arg) in args.iter().enumerate() {
+            if arg.name.is_some() {
+                self.emit(
+                    "E-0900",
+                    arg.expr.span,
+                    "枚举构造器只接受位置实参",
+                    format!("{owner}::{variant}"),
+                    Some("§4.1：当前载荷按声明顺序绑定到 a0、a1、…；具名构造实参尚未实现".into()),
+                    None,
+                );
+            }
+            let at = match payload.get(index) {
+                Some(want) => self.check_expr_in_ctx(&arg.expr, want),
+                None => self.check_expr(&arg.expr),
+            };
+            if let Some(want) = payload.get(index) {
+                if !self.type_compatible(want, &at) && !matches!(at, Ty::Invalid) {
+                    self.emit(
+                        "E-0110",
+                        arg.expr.span,
+                        format!("构造器载荷类型不匹配：期望 {}，实际 {}", want.text(), at.text()),
+                        format!("第 {} 个载荷", index + 1),
+                        Some("§4.2：枚举载荷与函数参数一样要求 100% 类型兼容".into()),
+                        Some("显式 `as`（§4.4）".into()),
+                    );
+                }
+                self.check_int_in_ctx(&arg.expr, &at, want, "构造器载荷");
+            }
+        }
+        Some(Ty::Adt(owner.to_string()))
+    }
+
     fn check_call(&mut self, call: &Expr, callee: &Expr, args: &[CallArg]) -> Ty {
         let name = match &callee.kind {
             ExprKind::Ident(n) => n.clone(),
@@ -2916,10 +2974,44 @@ impl<'a> Checker<'a> {
                 return self.check_expr(callee);
             }
         };
-        // §4.1: Some/None/Ok/Err are constructors of the built-in Option/Result, so they are
-        // resolved before the function table and typed from their argument.
-        if let Some(t) = self.ctor_ty(&name, args) {
-            return t;
+        let owner = match &callee.kind {
+            ExprKind::Path(path) if path.len() >= 2 => Some(path[..path.len() - 1].join("::")),
+            _ => None,
+        };
+        if let Some(owner) = &owner {
+            if let Some(ty) = self.check_enum_ctor(call, owner, &name, args) {
+                return ty;
+            }
+            let known_type = self.prog.struct_by_name(owner).is_some()
+                || self.prog.traits.iter().any(|item| item.name == owner.as_str())
+                || self.prog.aliases.contains_key(owner);
+            let qualified_fn = self.prog.fns.iter().any(|item| {
+                (item.name == name || item.name.ends_with(&format!("::{name}")))
+                    && (item.package.rsplit('/').next() == Some(owner.as_str()) || item.package.ends_with(owner))
+            });
+            let imported = owner == "std"
+                || self.prog.std_ns.contains_key(&(self.file, owner.clone()))
+                || self.prog.import_map.iter().any(|((file, alias), _)| *file == self.file && alias == owner);
+            if !known_type && !qualified_fn && !imported {
+                self.emit(
+                    "E-0101",
+                    call.span,
+                    format!("无法解析构造器或函数路径 `{owner}::{name}`"),
+                    &name,
+                    Some("§5.3：所有者前缀必须解析到枚举、类型或已导入命名空间；不能回退到同名裸函数".into()),
+                    None,
+                );
+                for arg in args {
+                    self.check_expr(&arg.expr);
+                }
+                return Ty::Invalid;
+            }
+        }
+        // §4.1: bare Some/None/Ok/Err are built-in constructors resolved before user functions.
+        if owner.is_none() {
+            if let Some(t) = self.ctor_ty(&name, args) {
+                return t;
+            }
         }
         // §10.11: `fmt` is a compiler builtin — both the §2.5 call spelling and the §14.2 `fmt!` form
         // (stage [2] rewrites the macro spelling into this call). It resolves **after** the function
@@ -3689,6 +3781,57 @@ mod tests {
         assert!(got("fn f() -> Option<u32> { Some(1u64) }", "E-0110"), "Option<u32> <- Option<u64> must not pass");
         clean("fn f() -> Option<u64> { Some(1u64) }");
         clean("fn f() -> Option<u32> { Some(1) }");
+    }
+
+    #[test]
+    fn user_enum_constructor_call_has_the_enum_type() {
+        let mut sources = Sources::default();
+        let f = sources.add(
+            "p/mod.infy".to_string(),
+            "package p\n\nenum Q { X, Y(u32) }\nfn make() -> Q { let q = Q::Y(7u32); return q; }\n".to_string(),
+        );
+        let mut h = Handler::default();
+        let lexed = lexer::lex_file(&sources, f, &mut h);
+        let pf = parser::parse(&sources, f, &lexed, &mut h);
+        let prog = check_files(&sources, &mut h, "t/p", &[(f, "t/p".to_string(), pf.clone())], false, vec![], vec![]);
+        assert!(h.diags.iter().all(|d| !d.code.starts_with('E')), "{:?}", h.diags);
+        let ItemKind::Fn { body: Body::Block(block), .. } = &pf.items[1].kind else {
+            panic!("make must be a function");
+        };
+        let StmtKind::Let { init: Some(init), .. } = &block.stmts[0].kind else {
+            panic!("the constructor must initialize q");
+        };
+        assert!(matches!(init.kind, ExprKind::Call { .. }));
+        assert_eq!(prog.ty(init.span), Some(&Ty::Adt("Q".to_string())));
+    }
+
+    #[test]
+    fn user_enum_constructor_payload_types_are_checked() {
+        let enum_q = "enum Q { X, Y(u32) }\n";
+        clean(&format!("{enum_q}fn make() -> Q {{ Q::Y(7u32) }}"));
+        clean(&format!("{enum_q}fn make() -> Q {{ Q::Y(7) }}"));
+        assert_eq!(errors(&format!("{enum_q}fn make() -> Q {{ Q::Y(7u64) }}")), ["E-0110"]);
+        assert_eq!(errors("enum Q { X, Y(u8) }\nfn make() -> Q { Q::Y(300) }"), ["E-0042"]);
+    }
+
+    #[test]
+    fn user_enum_constructor_arity_and_argument_names_are_checked() {
+        let enum_q = "enum Q { X, Y(u32) }\n";
+        clean(&format!("{enum_q}fn make() -> Q {{ Q::X() }}"));
+        for call in ["Q::Y()", "Q::Y(1u32, 2u32)", "Q::Y(n = 1u32)", "Q::X(1u32)"] {
+            assert_eq!(errors(&format!("{enum_q}fn make() -> Q {{ {call} }}")), ["E-0900"], "{call}");
+        }
+    }
+
+    #[test]
+    fn user_enum_constructor_paths_do_not_confuse_qualified_functions() {
+        clean("fn Y(_: u32) -> u32 { 1 } fn make() -> u32 { p::Y(2u32) }");
+        for call in ["Q::Nope(1u32)", "Nope::Y(1u32)"] {
+            let src = format!(
+                "enum Q {{ X, Y(u32) }}\nfn Nope(_: u32) -> Q {{ Q::X }}\nfn Y(_: u32) -> Q {{ Q::X }}\nfn make() -> Q {{ {call} }}"
+            );
+            assert_eq!(errors(&src), ["E-0101"], "{call}");
+        }
     }
 
     // ------------------------------------------------------------- §4.1 undeclared names
