@@ -3726,7 +3726,7 @@ mod tests {
     /// §5.8 item 2 的硬阻断本体：同一个 `package@version`，lock 与产物的 dirhash 不同 ⇒ `E-0560` +
     /// exit 7（§13.4 的校验和档），且给出「只有人工编辑 lock + accept-changes」那条路。
     #[test]
-    fn verify_reports_E_0560_when_the_lock_and_the_container_disagree_on_a_dirhash() {
+    fn verify_reports_e_0560_when_the_lock_and_the_container_disagree_on_a_dirhash() {
         let lock = pkg::Lock { dirh: two_dirh(), ..Default::default() };
         let mut rows = sums_of(&lock);
         rows[1].dirhash = dirhash(9);
@@ -3788,7 +3788,7 @@ mod tests {
     /// 读不懂的 dirhash ≠ 校验和不匹配（G28 要求的两条分离）。§9.7 的 05xx 也没有「形态不合法」这一档
     /// 码，所以这两条都是不带码的硬阻断，登记成 F68 而不是挪用 E-0560。
     #[test]
-    fn an_undecidable_dirhash_is_refused_without_being_called_E_0560() {
+    fn an_undecidable_dirhash_is_refused_without_being_called_e_0560() {
         let lock = pkg::Lock { dirh: vec![("github.com/user/x".to_string(), "1.0.0".to_string(), dirhash(1))], ..Default::default() };
         for (bad, why) in [
             ("h2:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(), "前缀"),

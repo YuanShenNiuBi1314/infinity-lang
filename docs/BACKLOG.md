@@ -1971,13 +1971,12 @@
       的 `E-0181` 一支（它只断言诊断存在，不断言 help 可执行）。
       **F65 已于 2026-11-29（cron-66）按验收②完成**：保留 `write_fmt` 的显式 `E-0202` 拒绝，把 `E-0181` 的 note/help 改为只推荐字符串字面量格式串，并在偏差 **D-75** 明确记录本实现没有动态格式串入口。实测 **698 → 700 passed / 0 failed**（`codes` 9→10、`sema` 75→76）、release CLI **5/5 PASS**、2 处变异全部证红并恢复。
 
-- [ ] F66 **`src/btrack.rs` 的 `dump_of` 是 F58 轮留下的未使用 helper**（F15 轮实测）：
-      `cargo test --offline --lib -j 1` 的档案里**唯一**一条告警就是 `function \`dump_of\` is never used`
-      （`src/btrack.rs:4841`），而 `cargo check --offline --lib`（CI 步 8 门禁的那条）是 0 error / 0 warning ——
-      也就是说这条只在 `cfg(test)` 档案里可见，门禁看不见它。`git show HEAD:src/btrack.rs | grep -c dump_of` = 1
-      （只有定义、没有调用点）⇒ 不是 F15 改出来的，是 F58 收尾欠的。
-      验收：删掉它或把它接回某个断言，判据 = `cargo test --offline --lib` 的告警数为 **0**（今天 1）。
-      本轮不动它：F15 的实现面与 `btrack` 零重叠，顺手改会让"本轮改了哪些文件"这条账变浑。
+- [x] F66 **`src/btrack.rs` 的 `dump_of` 测试档案告警已清零**（cron-67，2026-11-29）：
+      原描述已过期：F60 的 `f60_return_const_dump` 已调用 `dump_of`，它不再是未使用 helper。
+      本轮实测剩余告警只有 `cli.rs` 两条测试函数名含大写 `E_0560`；仅把这两个测试函数改为 snake_case，
+      断言与测试数量均未改。`cargo test --offline --lib -j 1` 从 **700 passed / 0 failed + 2 warnings**
+      变为 **700 passed / 0 failed + 0 warnings**，`cargo check --offline --lib -j 1` 保持 **exit 0 / 0 warning**。
+      实现与本轮文档同一提交；提交号见 RUNLOG `cron-67`。
 
 - [ ] F67 **§5.5 的可见性面只实现了 struct 字段那一格**（F15 轮顺手量到，未改）：
       `E-0210` 的发射点全仓只有 `sema.rs` 的字段读取那一处（F64 修的就是它），而 §5.5 要求的是
@@ -2446,6 +2445,9 @@
   在本轮调研中**没能定位到一手页面**（swift-guppy 两处 404、仓库搜索零命中）⇒ 不作为任何一条 G 的立论依据。
 
 ## 2. 当前指针
+> **cron-67 轮收尾（2026-11-29）：F66 勾 `[x]`，下一任务 F67；F72/F73/F74 仍未修**。
+> `dump_of` 已由 F60 使用；本轮只将两个测试函数名改为 snake_case。**700 passed / 0 failed** 不变，test target 告警 **2 → 0**，check **exit 0 / 0 warning**。实现与本段同一提交；推送结果以日志与独立 API 回查为准。
+
 
 > **cron-66 轮收尾（2026-11-29）：F65 勾 `[x]`，下一任务 F66；F72/F73/F74 仍未修**。
 > F65 采用验收②：`write_fmt` 仍在阶段 [4] 以 `E-0202` 明确拒绝并注明无运行时入口；`E-0181` 不再推荐不存在的 `fmt_dynamic`，只建议字符串字面量格式串。偏差 **D-75** 已登记。
