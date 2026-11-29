@@ -3411,8 +3411,14 @@ impl<'a> Cg<'a> {
                 Ok(Val::of(lt.clone(), text))
             }
             Punct::Shl | Punct::Shr => {
-                let width = match &lt {
-                    Ty::Prim(p) => p.bits(),
+                let (width, signed) = match &lt {
+                    Ty::Prim(p @ (Prim::U8 | Prim::I8)) => (8, p.is_signed()),
+                    Ty::Prim(p @ (Prim::U16 | Prim::I16)) => (16, p.is_signed()),
+                    Ty::Prim(p @ (Prim::U32 | Prim::I32)) => (32, p.is_signed()),
+                    Ty::Prim(p @ (Prim::U64 | Prim::I64 | Prim::Usize | Prim::Isize)) => (64, p.is_signed()),
+                    Ty::Prim(Prim::U128 | Prim::I128) => {
+                        return Err(CgError::new("§4.12", "codegen: 128 位移位没有运行时入口，未实现"));
+                    }
                     other => {
                         return Err(CgError::new(
                             "§4.12",
@@ -3420,22 +3426,26 @@ impl<'a> Cg<'a> {
                         ))
                     }
                 };
-                if width != 64 {
-                    return Err(CgError::new(
-                        "§4.12",
-                        format!(
-                            "codegen: `infy_rt.h` 只提供 `infy_shl_u64`/`infy_shr_u64`/`infy_shr_i64`，{} 位宽的移位没有对应的 R-0007 检查入口，拒绝生成（见 docs/BACKLOG.md）",
-                            width
-                        ),
-                    ));
-                }
-                let signed = matches!(lt, Ty::Prim(Prim::I64 | Prim::Isize));
-                let call = match op {
-                    Punct::Shl => format!("infy_shl_u64((uint64_t)({}), (uint32_t)({}), {})", a.text, b.text, self.loc()),
-                    _ if signed => format!("infy_shr_i64((int64_t)({}), (uint32_t)({}), {})", a.text, b.text, self.loc()),
-                    _ => format!("infy_shr_u64((uint64_t)({}), (uint32_t)({}), {})", a.text, b.text, self.loc()),
+                let (operation, operand) = match op {
+                    Punct::Shl => ("shl", "u"),
+                    _ if signed => ("shr", "i"),
+                    _ => ("shr", "u"),
                 };
-                Ok(Val::of(lt.clone(), call))
+                let cast = match (operand, width) {
+                    ("u", 8) => "uint8_t",
+                    ("u", 16) => "uint16_t",
+                    ("u", 32) => "uint32_t",
+                    ("u", 64) => "uint64_t",
+                    ("i", 8) => "int8_t",
+                    ("i", 16) => "int16_t",
+                    ("i", 32) => "int32_t",
+                    _ => "int64_t",
+                };
+                let text = format!(
+                    "(({cast})(infy_{operation}_{operand}{width}(({cast})({}), (uint32_t)({}), {})))",
+                    a.text, b.text, self.loc(),
+                );
+                Ok(Val::of(lt.clone(), text))
             }
             Punct::Amp | Punct::Pipe | Punct::Hat => {
                 let o = match op {
@@ -4301,6 +4311,31 @@ mod tests {
             let t = emit_of(src);
             assert!(t.contains("INT64_MIN"), "{src}\n{t}");
             assert!(!t.contains("INT64_C(-9223372036854775808)"), "{src}\n{t}");
+        }
+    }
+
+    #[test]
+    fn shifts_use_width_specific_runtime_entries() {
+        for (ty, width) in [("u8", 8), ("u16", 16), ("u32", 32), ("u64", 64),
+                            ("i8", 8), ("i16", 16), ("i32", 32), ("i64", 64)] {
+            let signed = ty.starts_with('i');
+            for (op, helper) in [("<<", format!("infy_shl_u{width}")),
+                                 (">>", if signed { format!("infy_shr_i{width}") } else { format!("infy_shr_u{width}") })] {
+                let t = emit_of(&format!("fn f(x: {ty}, n: {ty}) -> {ty} {{ x {op} n }}"));
+                let cast = if op == "<<" || !signed { format!("uint{width}_t") } else { format!("int{width}_t") };
+                let call = format!("(({cast})({helper}(({cast})(x_1), (uint32_t)(n_2),");
+                assert!(t.contains(&call), "{ty} {op} expected {call:?}\n{t}");
+            }
+        }
+    }
+
+    #[test]
+    fn shifts_reject_unsupported_operand_types() {
+        for (source_ty, source) in [("u128", "fn f(x: u128, n: u128) -> u128 { x << n }"),
+                             ("i128", "fn f(x: i128, n: i128) -> i128 { x >> n }"),
+                             ("bool", "fn f(x: bool, n: bool) -> bool { x << n }")] {
+            let errors = emit_try(source).expect_err("unsupported shift must fail codegen");
+            assert!(errors.iter().all(|e| !e.contains("没有对应的 C11 发射")), "{source_ty}: {errors:?}");
         }
     }
 

@@ -743,20 +743,27 @@ GEN_I(infy_rem_i8, int8_t, 0, SEM_REM, "infy_rem_i8")      GEN_I(infy_rem_i16, i
 GEN_I(infy_rem_i32, int32_t, 2, SEM_REM, "infy_rem_i32")   GEN_I(infy_rem_i64, int64_t, 3, SEM_REM, "infy_rem_i64")
 
 /* shifts (§4.12: shift amount >= the type width is R-0007, never a no-op and never UB) */
-uint64_t infy_shl_u64(uint64_t v, uint32_t n, const InfyNodeLoc* l) {
-    if (n >= 64u) { infy_panic(R_SHIFT_WIDTH, "shift amount >= width (§4.12)", l); return 0; }
-    return v << n;
+#define DEFINE_SHIFT_U(width) \
+uint##width##_t infy_shl_u##width(uint##width##_t v, uint32_t n, const InfyNodeLoc* l) { \
+    if (n >= width##u) { infy_panic(R_SHIFT_WIDTH, "shift amount >= width (§4.12)", l); return 0; } \
+    return (uint##width##_t)((uint64_t)v << n); \
+} \
+uint##width##_t infy_shr_u##width(uint##width##_t v, uint32_t n, const InfyNodeLoc* l) { \
+    if (n >= width##u) { infy_panic(R_SHIFT_WIDTH, "shift amount >= width (§4.12)", l); return 0; } \
+    return (uint##width##_t)((uint64_t)v >> n); \
 }
-uint64_t infy_shr_u64(uint64_t v, uint32_t n, const InfyNodeLoc* l) {
-    if (n >= 64u) { infy_panic(R_SHIFT_WIDTH, "shift amount >= width (§4.12)", l); return 0; }
-    return v >> n;
+DEFINE_SHIFT_U(8) DEFINE_SHIFT_U(16) DEFINE_SHIFT_U(32) DEFINE_SHIFT_U(64)
+#undef DEFINE_SHIFT_U
+
+#define DEFINE_SHIFT_I(width) \
+int##width##_t infy_shr_i##width(int##width##_t v, uint32_t n, const InfyNodeLoc* l) { \
+    if (n >= width##u) { infy_panic(R_SHIFT_WIDTH, "shift amount >= width (§4.12)", l); return 0; } \
+    uint##width##_t u = (uint##width##_t)v; \
+    if (v < 0) return (int##width##_t)(-(int64_t)((uint##width##_t)~u >> n) - 1); \
+    return (int##width##_t)(u >> n); \
 }
-int64_t infy_shr_i64(int64_t v, uint32_t n, const InfyNodeLoc* l) {
-    if (n >= 64u) { infy_panic(R_SHIFT_WIDTH, "shift amount >= width (§4.12)", l); return 0; }
-    uint64_t r = (uint64_t)v >> n;                       /* logical on the unsigned view: defined */
-    if (v < 0 && n > 0) r |= ~(uint64_t)0 << (64u - n); /* arithmetic / sign-extending (§4.12) */
-    return (int64_t)r;
-}
+DEFINE_SHIFT_I(8) DEFINE_SHIFT_I(16) DEFINE_SHIFT_I(32) DEFINE_SHIFT_I(64)
+#undef DEFINE_SHIFT_I
 
 /* float remainder (§4.12: `f % 0.0` -> R-0002, `inf % x` -> R-0008, never a silent NaN) */
 double infy_remf64(double a, double b, const InfyNodeLoc* l) {

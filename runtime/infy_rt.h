@@ -151,9 +151,12 @@ int64_t  infy_add_i64(int64_t a, int64_t b, const InfyNodeLoc* l);
 INFY_ARITH_SET(sub) INFY_ARITH_SET(mul) INFY_ARITH_SET(div) INFY_ARITH_SET(rem)
 
 /* shifts: shift amount >= width is R-0007, not a no-op (§4.12) */
-uint64_t infy_shl_u64(uint64_t v, uint32_t n, const InfyNodeLoc* l);
-uint64_t infy_shr_u64(uint64_t v, uint32_t n, const InfyNodeLoc* l);
-int64_t  infy_shr_i64(int64_t v, uint32_t n, const InfyNodeLoc* l); /* arithmetic (§4.12) */
+#define INFY_SHIFT_SET(width) \
+  uint##width##_t infy_shl_u##width(uint##width##_t v, uint32_t n, const InfyNodeLoc* l); \
+  uint##width##_t infy_shr_u##width(uint##width##_t v, uint32_t n, const InfyNodeLoc* l); \
+  int##width##_t  infy_shr_i##width(int##width##_t v, uint32_t n, const InfyNodeLoc* l);
+INFY_SHIFT_SET(8) INFY_SHIFT_SET(16) INFY_SHIFT_SET(32) INFY_SHIFT_SET(64)
+#undef INFY_SHIFT_SET
 /* float remainder: x % 0.0 => R-0002, inf % x => R-0008 (§4.12) */
 double infy_remf64(double a, double b, const InfyNodeLoc* l);
 float  infy_remf32(float a, float b, const InfyNodeLoc* l);

@@ -153,6 +153,15 @@ static void e_div_i64_zero(void){ g_sink = (uint64_t)infy_div_i64(7, 0, LOC(10, 
 static void e_rem_u8_zero(void) { g_sink = infy_rem_u8(7, 0, LOC(11, 1, 0)); }
 static void e_shl_64(void)      { g_sink = infy_shl_u64(1, 64, LOC(12, 1, 0)); }
 static void e_shr_neg(void)     { g_sink = (uint64_t)infy_shr_i64(-8, 64, LOC(13, 1, 0)); }
+#define SHIFT_PANIC(width) \
+static void e_shl_u##width(void) { g_sink = infy_shl_u##width(1, width, LOC(30, 1, 0)); } \
+static void e_shr_u##width(void) { g_sink = infy_shr_u##width(1, width, LOC(31, 1, 0)); } \
+static void e_shr_i##width(void) { g_sink = (uint64_t)infy_shr_i##width(-8, width, LOC(32, 1, 0)); }
+SHIFT_PANIC(8) SHIFT_PANIC(16) SHIFT_PANIC(32)
+#undef SHIFT_PANIC
+static void e_shl_u32_over(void)  { g_sink = infy_shl_u32(1, 33, LOC(33, 1, 0)); }
+static void e_shr_u16_over(void)  { g_sink = infy_shr_u16(1, 17, LOC(34, 1, 0)); }
+static void e_shr_i8_over(void)   { g_sink = (uint64_t)infy_shr_i8(-8, 9, LOC(35, 1, 0)); }
 static void e_remf_zero(void)   { (void)infy_remf64(1.0, 0.0, LOC(14, 1, 0)); }
 static void e_remf_inf(void)    { g_sink = (uint64_t)infy_remf64(INFINITY, 2.0, LOC(15, 1, 0)); }
 static void e_index_oob(void)   { InfyVec v = { (void*)"ab", 2, 2 }; (void)infy_vec_index(&v, 2, 1, LOC(16, 1, 0)); }
@@ -210,6 +219,18 @@ static void test_arithmetic(void) {
     expect_panic("shl by 64", R_SHIFT_WIDTH, e_shl_64);
     expect_panic("shr by 64", R_SHIFT_WIDTH, e_shr_neg);
     expect_panic("shift u8 width", R_SHIFT_WIDTH, e_shift_u8);
+    expect_panic("shl u8 width", R_SHIFT_WIDTH, e_shl_u8);
+    expect_panic("shr u8 width", R_SHIFT_WIDTH, e_shr_u8);
+    expect_panic("shr i8 width", R_SHIFT_WIDTH, e_shr_i8);
+    expect_panic("shl u16 width", R_SHIFT_WIDTH, e_shl_u16);
+    expect_panic("shr u16 width", R_SHIFT_WIDTH, e_shr_u16);
+    expect_panic("shr i16 width", R_SHIFT_WIDTH, e_shr_i16);
+    expect_panic("shl u32 width", R_SHIFT_WIDTH, e_shl_u32);
+    expect_panic("shr u32 width", R_SHIFT_WIDTH, e_shr_u32);
+    expect_panic("shr i32 width", R_SHIFT_WIDTH, e_shr_i32);
+    expect_panic("shl u32 above width", R_SHIFT_WIDTH, e_shl_u32_over);
+    expect_panic("shr u16 above width", R_SHIFT_WIDTH, e_shr_u16_over);
+    expect_panic("shr i8 above width", R_SHIFT_WIDTH, e_shr_i8_over);
 
     /* index / slice bounds are R-0004 (§4.9 UB-008) */
     expect_panic("vec index oob", R_INDEX_OOB, e_index_oob);
@@ -256,6 +277,22 @@ static void test_arithmetic(void) {
     CK_EQ(infy_shr_i64(-8, 1, LOC(1, 1, 0)), -4);
     CK_EQ(infy_shr_i64(-1, 63, LOC(1, 1, 0)), -1);
     CK_EQ(infy_shr_u64(0xFFFFFFFFFFFFFFFFull, 63, LOC(1, 1, 0)), 1);
+    CK_EQ(infy_shl_u8(255, 0, LOC(1, 1, 0)), 255);
+    CK_EQ(infy_shl_u8(128, 1, LOC(1, 1, 0)), 0);
+    CK_EQ(infy_shl_u16(32768, 1, LOC(1, 1, 0)), 0);
+    CK_EQ(infy_shl_u32(0x80000000u, 1, LOC(1, 1, 0)), 0);
+    CK_EQ(infy_shl_u8(1, 7, LOC(1, 1, 0)), 128);
+    CK_EQ(infy_shr_u8(255, 7, LOC(1, 1, 0)), 1);
+    CK_EQ(infy_shr_u16(65535, 15, LOC(1, 1, 0)), 1);
+    CK_EQ(infy_shr_u32(0xFFFFFFFFu, 31, LOC(1, 1, 0)), 1);
+    CK_EQ(infy_shr_i8(-1, 7, LOC(1, 1, 0)), -1);
+    CK_EQ(infy_shr_i8(-128, 0, LOC(1, 1, 0)), -128);
+    CK_EQ(infy_shr_i8(-8, 1, LOC(1, 1, 0)), -4);
+    CK_EQ(infy_shr_i16(-32768, 15, LOC(1, 1, 0)), -1);
+    CK_EQ(infy_shr_i16(-8, 2, LOC(1, 1, 0)), -2);
+    CK_EQ(infy_shr_i32(-2147483647 - 1, 31, LOC(1, 1, 0)), -1);
+    CK_EQ(infy_shr_i32(-9, 2, LOC(1, 1, 0)), -3);
+    CK_EQ(infy_shr_i8(127, 1, LOC(1, 1, 0)), 63);
     CK_EQ(infy_wrapping_add_u64(0xFFFFFFFFFFFFFFFFull, 1), 0);
     CK_EQ(infy_wrapping_add_i64(MAX64_TEST, 1), MIN64_TEST);
     CK_EQ(infy_saturating_add_u64(0xFFFFFFFFFFFFFFFFull, 1), 0xFFFFFFFFFFFFFFFFull);

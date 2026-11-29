@@ -1817,13 +1817,14 @@
       `check_int_in_ctx` 同一族）；④把 §2.8 的加宽特例从"字面量自己的判据"挪到"上下文已知之后"。
       实测 **678 passed / 0 failed**（`sema` +4、`codegen` +2），release e2e **23/23**、5 处变异证红且 5 条 control 全绿；前向 const/static 不产生假 `E-0101`，错误初值仍为 `E-0110`。实现提交 **`4131eb4243107b7cdca9a4afdce3ad836e1228d8`**。
 
-- [ ] F57 **宽度小于 64 的移位没有 codegen 入口**（F13 轮顺手量到，未改）：`fn m(x: u8) -> u8 { x << 40 }`
+- [x] F57 **宽度小于 64 的移位已有宽度特定 codegen 入口**（F13 轮顺手量到，未改）：`fn m(x: u8) -> u8 { x << 40 }`
       实测 `infy check` **exit 0**（§4.12 明写"移位量 ≥ 类型宽度 → 运行时 `R-0007`"，所以这不是范围错误，
       F13 特意把 `<<`/`>>` 两侧排除出上下文检查，见 D-55(d)）而 `infy build` **exit 6**，消息自己点名
       `infy_rt.h` 只提供 `infy_shl_u64`/`infy_shr_u64`/`infy_shr_i64`。验收：要么给 8/16/32 位宽度补
       带 `R-0007` 检查的入口（C 侧改动 ⇒ **产物字节必动**，见经验库 infy-v2-toolchain-state 第 8 条），
       要么在 `docs/spec-deviations.md` 记明"移位只对 64 位宽度可发射"并让 `check` 阶段就拒绝而不是
       留到 [8]。
+      实测 **680 passed / 0 failed**（`codegen` +2），release e2e **19/19**（17 个窄位/64 位正例与 2 个不支持类型负例）、3 处变异全部证红且 control 全绿；8/16/32 位均发射真实 C 类型与 `infy_shl_uN`/`infy_shr_uN`/`infy_shr_iN`，移位量达到宽度时运行时 `R-0007`。C 四链 rt **32426/0**、IFBC **180/180 ×2**、cmp 相同；tour 产物 **205951**（宿主镜像 204800 + blob 1087 + trailer 64），build-id 未变。实现提交见 RUNLOG cron-61 做账行。
 
 - [x] F58 **`capabilities/IFBC-CAP-py-3.13.toml` 是一份改了标题的 3.14 表 ⇒ 真 3.13 主机上 `x[i]`、`with`、`assert` 全部假红 `E-0712`**（阶段 G 调研实测出的最重一条，本轮独立复核）：
       **两份证据**：① 本机 diff 两张表 —— 3.13 表**数值 opcode 行数 = 0**（3.14 表 = 154），且 3.13 表里出现
@@ -2457,6 +2458,11 @@
 > 显式 return 与所有路径返回的 if/match/块不再误报；缺 else、guard、可穿过路径、空体与 break 仍拒绝；后端不为返回路径生成结果临时量，并区分标量与聚合零初始化。
 > 基线 **665 → 672 passed / 0 failed**（`sema` 57→63、`codegen` 40→41）、check **exit 0 / 3 条既有 warning**；release e2e **14/14 PASS**、9 处变异证红并复原、control 全绿；tour 七连全 0；conformance **85 = 79/0/6，exit 1**。实现提交 **`cfcd41da813c8f21390bfbd93724e44553935193`**。
 > 本轮不跳号；下一任务为 F56。推送结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
+
+> **cron-61 轮收尾（2026-11-29）：F57 勾 `[x]`，下一任务 F59；F72/F73/F74 仍未修**。
+> 8/16/32 位左移与有符号/无符号右移均接入宽度特定运行时入口，越界仍是运行时 `R-0007`；有符号右移用无符号视图显式符号扩展，不依赖 C 的实现定义行为。128 位与 bool 移位仍显式拒绝。
+> 基线 **677/1（F50 夹具残留，单测复跑通过）→ 680/0**、check **exit 0 / 3 条既有 warning**；release e2e **19/19 PASS**、3 处变异证红并复原、control 全绿；tour 七连全 0，C11 **12512** / 产物 **205951** / build-id 未变 / 节点表 7/8/9/10/16/20；C 四链 rt **32426/0**、IFBC **180/180 ×2**、cmp 相同；conformance **85 = 79/0/6，exit 1**。实现提交见 RUNLOG cron-61 做账行。
+> 下一任务为 F59。推送结果以 `logs/push-branch.log` VERIFY 行和独立 `gh api` 回查为准，未预填。
 
 > **cron-60 轮收尾（2026-11-29）：F56 勾 `[x]`，下一任务 F57；F72/F73/F74 仍未修**。
 > const/static 先登记声明与类型再检查初值，前向引用不误报；构造器载荷与 match 整数字面量获得期望类型；无后缀 `i64::MIN` 按 §2.8 在 `i64`/`isize` 上下文通过，C11 发 `INT64_MIN`。
