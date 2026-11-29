@@ -1924,7 +1924,7 @@
       联合初始化（`docs/internals/runtime-abi.md` §1 的 `InfyAdt` 形状），端到端 = 一条真实链节点里
       `match (Q::Y(7u32)) { Q::Y(n) => n, Q::X => 0 }` 的 `infy run` exit 0；成对锁 = 载荷类型不符要报
       `E-0110` 而不是静默接受。做完这一条才能写"用户枚举的构造与解构已打通"。
-      **F62 轮（cron-65）交付**：`check_call` 先按完整 owner 分派用户枚举构造器，返回 `Ty::Adt(owner)`；载荷按声明类型检查并贯通字面量范围，数量/具名实参显式拒绝，未知 owner/variant 为 `E-0101` 且不回退同名裸函数。HIR 复用既有 tag+payload 布局，阶段 [8] 发 `.tag` 与 `.v.Y.a0` 联合初始化。实测 **693 → 698 passed / 0 failed**（`sema` 71→**75**、`codegen` 45→**46**）、release CLI **13/13**（真实链节点 check/build/run 全 0）、9 处变异全部证红并逐字节恢复；tour 七连、C 四链通过，conformance **85 = 79/0/6，exit 1**。两路独立审查子代理 403，未声称审查完成。裁定 **D-74**；实现与本段同一提交（HEAD）。
+      **F62 轮（cron-65）交付**：`check_call` 先按完整 owner 分派用户枚举构造器，返回 `Ty::Adt(owner)`；载荷按声明类型检查并贯通字面量范围，数量/具名实参显式拒绝，未知 owner/variant 为 `E-0101` 且不回退同名裸函数。HIR 复用既有 tag+payload 布局，阶段 [8] 发 `.tag` 与 `.v.Y.a0` 联合初始化。实测 **693 → 698 passed / 0 failed**（`sema` 71→**75**、`codegen` 45→**46**）、release CLI **13/13**（真实链节点 check/build/run 全 0）、9 处变异全部证红并逐字节恢复；tour 七连、C 四链通过，conformance **85 = 79/0/6，exit 1**。两路独立审查子代理 403，未声称审查完成。裁定 **D-74**；实现提交 **`16c57af8529a60a34dbbf1484e35bd659bdf0f00`**。
 
 - [x] F63 **阶段 [1]：宏调用做 `match` 臂体时，把它后面的臂整条吞掉，而且不发任何诊断**（F15 轮实测并修掉）：
       症状不是解析错误而是**穷尽性假红**：§14.2 的 `describe`（`Phase::Fetch => fmt!("a"), _ => fmt!("c")`）报
@@ -2449,7 +2449,7 @@
 > **cron-65 轮收尾（2026-11-29）：F62 勾 `[x]`，下一任务 F65；F72/F73/F74 仍未修**。
 > 用户枚举带载荷构造器在阶段 [4] 定为 ADT，阶段 [7] 复用 tag+payload，阶段 [8] 发联合初始化，真实链节点 match/run 成功。
 > **693 → 698 passed / 0 failed**（`sema` 71→75、`codegen` 45→46）、check **exit 0 / 0 warning**（test target 2 条既有 warning）；release CLI **13/13**、9 处变异全部证红并恢复。tour 七连与 C 四链通过；conformance **85 = 79/0/6，exit 1**。两路独立审查子代理 403，未声称审查完成。
-> 实现与本段同一提交；推送只调用一次 `scripts/push-branch.ps1 -Branch toolchain`，实际结果以日志 VERIFY 行和独立 `gh api` 回查为准，未预填。
+> 实现提交 **`16c57af8529a60a34dbbf1484e35bd659bdf0f00`**；推送脚本两次均因传输失败，独立 API 复核远端仍为 `2ae1330dd226776af6d23428948922478057d79a`，本地欠账 1；已停止重推。
 
 > **cron-64 轮收尾（2026-11-29）：F61 勾 `[x]`，下一任务 F62；F72/F73/F74 仍未修**。
 > 五类模式不匹配新增 `E-0075`，失败绑定恢复为 `Invalid`，`@` 子模式与枚举具名变体字段边界已接通；owner 判据未放宽。
