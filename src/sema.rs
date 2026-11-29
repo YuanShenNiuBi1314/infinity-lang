@@ -2881,8 +2881,8 @@ impl<'a> Checker<'a> {
                     first.expr.span,
                     "格式串非常量",
                     "fmt 的第一个实参不是字符串字面量",
-                    Some("§10.11：格式串在编译期解析，非字面量要显式改用 `fmt_dynamic`".into()),
-                    Some("改字面量，或显式 `fmt_dynamic`（放弃编译期校验）".into()),
+                    Some("§10.11：格式串在编译期解析；本实现仅支持字符串字面量格式串".into()),
+                    Some("改用字符串字面量格式串（本实现未提供动态格式串入口）".into()),
                 );
                 None
             }
@@ -4550,6 +4550,19 @@ mod tests {
             got("fn g(s: &str, x: u32) -> String { fmt(s, x) }", "E-0181"),
             "a non-literal format string must be E-0181, not a silent pass"
         );
+    }
+
+    #[test]
+    fn nonliteral_fmt_diagnostic_explains_the_supported_alternative() {
+        let mut sources = Sources::default();
+        let f = sources.add("p/mod.infy".to_string(), "package p\n\nfn g(s: &str) -> String { fmt(s) }\n".to_string());
+        let mut h = Handler::default();
+        let lexed = lexer::lex_file(&sources, f, &mut h);
+        let pf = parser::parse(&sources, f, &lexed, &mut h);
+        check_files(&sources, &mut h, "t/p", &[(f, "t/p".to_string(), pf)], false, vec![], vec![]);
+        let d = h.diags.iter().find(|d| d.code == "E-0181").expect("非字面量格式串必须报 E-0181");
+        assert!(d.helps.iter().any(|h| h == "改用字符串字面量格式串（本实现未提供动态格式串入口）"), "{d:?}");
+        assert!(!d.notes.iter().chain(d.helps.iter()).any(|s| s.contains("fmt_dynamic")), "{d:?}");
     }
 
     /// The builtin resolves **after** the function table: a program that declares `fn fmt` keeps its

@@ -733,7 +733,7 @@ pub static ALL: &[CodeInfo] = &[
         level: LV_E,
         title: "格式串非常量",
         note: "`fmt(var_str, ..)`",
-        help: "改字面量，或显式 `fmt_dynamic`（放弃编译期校验）",
+        help: "改用字符串字面量格式串（本实现未提供动态格式串入口）",
         clause: "§10.11",
         group: G_ITER,
     },
@@ -2074,6 +2074,14 @@ mod tests {
         assert_eq!(pattern.title, "模式与 scrutinee 类型不匹配");
         assert_eq!(pattern.clause, "§3.12");
         assert_eq!(pattern.group, G_PAT);
+    }
+
+    /// F65: `E-0181` must not send users to an API this toolchain does not provide.
+    #[test]
+    fn e0181_help_does_not_advertise_an_unimplemented_api() {
+        let info = lookup("E-0181").expect("E-0181 必须在表中");
+        assert_eq!(info.help, "改用字符串字面量格式串（本实现未提供动态格式串入口）");
+        assert!(!info.help.contains("fmt_dynamic"), "E-0181 help: {}", info.help);
     }
 
     /// `lookup` is the only accessor `diag` uses; it must round-trip for every row.

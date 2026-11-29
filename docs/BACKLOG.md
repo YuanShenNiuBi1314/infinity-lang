@@ -1957,7 +1957,7 @@
       的跨包私有引用、`pub(crate)`、`pub(<path>)` 定向导出都还没有判据（`E-0508` 的 `internal` 目录规则在
       `cli.rs` 有发射点，但那只是路径检查）⇒ 登记为 **F67**。
 
-- [ ] F65 **§10.11 的 `write_fmt` 与 `fmt_dynamic` 一个落点都没有，而 `E-0181` 的 help 正指向 `fmt_dynamic`**（F15 轮量到）：
+- [x] F65 **§10.11 的动态格式化缺口已显式记录，`E-0181` 不再推荐不存在的 `fmt_dynamic`**（F15 轮量到）：
       §10.11 给了 `write_fmt(w: &mut Writer, ...) -> Result<(), IoErr>`，又说"非字面量格式串 → `E-0181`，
       必须用 `fmt_dynamic` 且放弃编译期校验"。现状（cron-44 轮复核，原句对 `write_fmt` 已是假账）：`std.fmt.fmt` 有表行且映射到 `infy_fmt_run`
       （`src/stdlib.rs:88`），`std.fmt.write_fmt` **也有表行了**、但 `native: None`（`src/stdlib.rs:89`）；
@@ -1969,6 +1969,7 @@
       `Display` 载体路径 = F35 的一半），要么在 `docs/spec-deviations.md` 记"`E-0181` 的 help 在本实现无对应出路"；
       两条都行，**唯独不许留着 help 当作已实现**。现状锁点：`sema::tests::builtin_fmt_types_as_string_and_validates_at_compile_time`
       的 `E-0181` 一支（它只断言诊断存在，不断言 help 可执行）。
+      **F65 已于 2026-11-29（cron-66）按验收②完成**：保留 `write_fmt` 的显式 `E-0202` 拒绝，把 `E-0181` 的 note/help 改为只推荐字符串字面量格式串，并在偏差 **D-75** 明确记录本实现没有动态格式串入口。实测 **698 → 700 passed / 0 failed**（`codes` 9→10、`sema` 75→76）、release CLI **5/5 PASS**、2 处变异全部证红并恢复。
 
 - [ ] F66 **`src/btrack.rs` 的 `dump_of` 是 F58 轮留下的未使用 helper**（F15 轮实测）：
       `cargo test --offline --lib -j 1` 的档案里**唯一**一条告警就是 `function \`dump_of\` is never used`
@@ -2445,6 +2446,10 @@
   在本轮调研中**没能定位到一手页面**（swift-guppy 两处 404、仓库搜索零命中）⇒ 不作为任何一条 G 的立论依据。
 
 ## 2. 当前指针
+
+> **cron-66 轮收尾（2026-11-29）：F65 勾 `[x]`，下一任务 F66；F72/F73/F74 仍未修**。
+> F65 采用验收②：`write_fmt` 仍在阶段 [4] 以 `E-0202` 明确拒绝并注明无运行时入口；`E-0181` 不再推荐不存在的 `fmt_dynamic`，只建议字符串字面量格式串。偏差 **D-75** 已登记。
+> **698 → 700 passed / 0 failed**（`codes` 9→10、`sema` 75→76）、check **exit 0 / 0 warning**（test target 2 条既有 warning）；release CLI **5/5 PASS**、2 处变异全部证红并恢复。实现与本段同一提交；推送结果以日志 VERIFY 行和独立 `gh api` 回查为准，未预填。
 
 > **cron-65 轮收尾（2026-11-29）：F62 勾 `[x]`，下一任务 F65；F72/F73/F74 仍未修**。
 > 用户枚举带载荷构造器在阶段 [4] 定为 ADT，阶段 [7] 复用 tag+payload，阶段 [8] 发联合初始化，真实链节点 match/run 成功。
