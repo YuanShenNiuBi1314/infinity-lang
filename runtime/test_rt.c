@@ -1543,6 +1543,8 @@ static void build_artifact(const char* path, int mode) {
     FILE* f = fopen(path, "wb");
     fwrite(image, 1, exe_len, f);
     if (mode == 3) infy_art_wr_u32(blob + env_at, 9999u);   /* a count that cannot fit the blob */
+    if (mode == 4) infy_art_wr_u32(blob + INFY_META_OFF_EVENTS + 4, blob_len + 1); /* F71: events escapes */
+    if (mode == 5) infy_art_wr_u32(blob + INFY_META_OFF_RODATA + 4, blob_len + 1); /* F71: rodata escapes */
     fwrite(blob, 1, blob_len, f);
     if (break_crc) trailer[56] ^= 0xFF;          /* a single flipped bit must be rejected */
     fwrite(trailer, 1, 64, f);
@@ -1633,6 +1635,18 @@ static void test_artifact(void) {
         uint8_t* b9 = 0; uint64_t l9 = 0;
         CK_EQ(infy_art_read_file("rt_artifact_envbig.bin", &m, &b9, &l9), -1);
         CK(b9 == 0);
+    }
+
+    /* F71: the C reader must reject every one of the eight §7.4 meta segments escaping the blob,
+     * not just six — `events` and `rodata` were the two gaps the Rust reader already closed. */
+    for (int f71_mode = 4; f71_mode <= 5; f71_mode++) {
+        char name[64];
+        snprintf(name, sizeof name, "rt_artifact_seg%d.bin", f71_mode);
+        build_artifact(name, f71_mode);
+        uint8_t* b8 = 0; uint64_t l8 = 0;
+        CK_EQ(infy_art_read_file(name, &m, &b8, &l8), -1);
+        CK(b8 == 0);
+        CK_EQ(l8, 0u);
     }
 
     /* a corrupted trailer CRC must reject the file (§7.4 self-validation) */

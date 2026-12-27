@@ -3130,11 +3130,16 @@ int infy_art_read_file(const char* path, InfyMetaFixed* out_meta, uint8_t** blob
         infy_free(file);
         return -1;
     }
+    /* F71: all eight segments listed in §7.4 meta must be checked here, exactly as Rust
+     * `artifact.rs` does — `events` and `rodata` were previously omitted, so malformed bytes
+     * were refused by the toolchain but accepted by this reader. */
     if ((uint64_t)m.off_strings + m.len_strings > t.blob_len ||
         (uint64_t)m.off_chains + m.len_chains > t.blob_len ||
+        (uint64_t)m.off_events + m.len_events > t.blob_len ||
         (uint64_t)m.off_nodes + m.len_nodes > t.blob_len ||
         (uint64_t)m.off_ifbc + m.len_ifbc > t.blob_len ||
         (uint64_t)m.off_sum + m.len_sum > t.blob_len ||
+        (uint64_t)m.off_rodata + m.len_rodata > t.blob_len ||
         (uint64_t)m.off_export + m.len_export > t.blob_len) {
         fprintf(stderr, "artifact rejected: .inf meta segment range escapes the blob\n");
         infy_free(file);

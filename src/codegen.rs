@@ -3388,6 +3388,19 @@ impl<'a> Cg<'a> {
             return Ok(Val::of(Ty::Bool, format!("(({}) || ({}))", a.text, b.text)));
         }
         let (lt, rt) = self.binary_operand_types(lhs, rhs, site)?;
+        // Constant fold literal integer operands (F68 follow-up optimization): a checked helper
+        // call such as `infy_add_i32(INT32_C(2), INT32_C(3), loc)` is pure once both sides are
+        // literals and no overflow/zero-divisor/`MIN / -1` failure mode applies. Overflow and the
+        // failing division shapes deliberately stay as checked calls so the runtime panic and its
+        // source location are preserved bit-for-bit. Only when the panic profile is active: the
+        // unsupported `saturate` profile must still be refused by `checked_arith`, not folded past.
+        if self.cfg.overflow_panic && lt == rt {
+            if let Some((v, out_ty)) = Self::fold_int_binary(op, &lt, lhs, rhs) {
+                if let Ok(text) = self.numeric_text(v, &out_ty) {
+                    return Ok(Val::of(out_ty, text));
+                }
+            }
+        }
         let a = self.expr(lhs, Some(&lt))?;
         let b = self.expr(rhs, Some(&rt))?;
         match op {
@@ -3467,6 +3480,95 @@ impl<'a> Cg<'a> {
 
     /// §4.13 rule 2: an unsuffixed literal takes the type of the other side, so `u32 + 1` lowers to
     /// `infy_add_u32` rather than a widened `i32` add.
+    /// Inclusive value range of an integer primitive in this codegen; `None` for non-integers and
+    /// for the 128-bit types that have no C literal helper here (they are refused elsewhere).
+    fn int_bounds(ty: &Ty) -> Option<(i128, i128)> {
+        let p = match ty {
+            Ty::Prim(p) => *p,
+            _ => return None,
+        };
+        Some(match p {
+            Prim::U8 => (0, u8::MAX as i128),
+            Prim::U16 => (0, u16::MAX as i128),
+            Prim::U32 => (0, u32::MAX as i128),
+            Prim::U64 | Prim::Usize => (0, u64::MAX as i128),
+            Prim::I8 => (i8::MIN as i128, i8::MAX as i128),
+            Prim::I16 => (i16::MIN as i128, i16::MAX as i128),
+            Prim::I32 => (i32::MIN as i128, i32::MAX as i128),
+            Prim::I64 | Prim::Isize => (i64::MIN as i128, i64::MAX as i128),
+            _ => return None,
+        })
+    }
+
+    /// Evaluate a pure compile-time integer expression at type `ty`: a literal, the negated-literal
+    /// shape `-128i8` that `unary` already documents as a single constant (§2.8), or recursively a
+    /// foldable binary expression (so `2 + 3 * 4` becomes one `14`, not a helper around `12`).
+    /// Returns `None` if any subexpression is not pure, does not stay at `ty`, or has an observable
+    /// failure mode (overflow, divide/remainder by zero, signed `MIN / -1`).
+    fn const_int_value(e: &Expr, ty: &Ty) -> Option<i128> {
+        let (lo, hi) = Self::int_bounds(ty)?;
+        let v = match &e.kind {
+            ExprKind::Lit(Lit::Int(i)) => i128::try_from(i.value?).ok()?,
+            ExprKind::Unary { op: Punct::Minus, expr } => match &expr.kind {
+                ExprKind::Lit(Lit::Int(i)) => i128::try_from(i.value?).ok()?.checked_neg()?,
+                _ => return None,
+            },
+            ExprKind::Binary { op, lhs, rhs } => {
+                let (v, out_ty) = Self::fold_int_binary(*op, ty, lhs, rhs)?;
+                if out_ty != *ty {
+                    return None; // a comparison produces bool; it is not an integer operand here
+                }
+                v
+            }
+            _ => return None,
+        };
+        (v >= lo && v <= hi).then_some(v)
+    }
+
+    /// Fold `lit op lit` under §4.4's checked-integer semantics. Returns `None` whenever folding
+    /// would erase an observable failure (overflow, divide/remainder by zero, signed `MIN / -1`),
+    /// when the operator is not a pure integer operation, or when either side is not a literal.
+    /// Comparisons fold to `Ty::Bool`; arithmetic and bitwise keep the operand type.
+    fn fold_int_binary(op: Punct, ty: &Ty, lhs: &Expr, rhs: &Expr) -> Option<(i128, Ty)> {
+        let p = match ty {
+            Ty::Prim(p) if p.is_integer() && !matches!(p, Prim::U128 | Prim::I128) => *p,
+            _ => return None,
+        };
+        let (lo, hi) = Self::int_bounds(ty)?;
+        let a = Self::const_int_value(lhs, ty)?;
+        let b = Self::const_int_value(rhs, ty)?;
+        let fits = |x: i128| x >= lo && x <= hi;
+        let arith = |x: Option<i128>| x.filter(|v| fits(*v)).map(|v| (v, ty.clone()));
+        let signed = matches!(p, Prim::I8 | Prim::I16 | Prim::I32 | Prim::I64 | Prim::Isize);
+        let min_over_neg = signed && a == lo && b == -1;
+        match op {
+            Punct::Plus => arith(a.checked_add(b)),
+            Punct::Minus => arith(a.checked_sub(b)),
+            Punct::Star => arith(a.checked_mul(b)),
+            Punct::Slash if b != 0 && !min_over_neg => arith(a.checked_div(b)),
+            Punct::Percent if b != 0 && !min_over_neg => arith(a.checked_rem(b)),
+            Punct::EqEq => Some(((a == b) as i128, Ty::Bool)),
+            Punct::BangEq => Some(((a != b) as i128, Ty::Bool)),
+            Punct::Lt => Some(((a < b) as i128, Ty::Bool)),
+            Punct::LtEq => Some(((a <= b) as i128, Ty::Bool)),
+            Punct::Gt => Some(((a > b) as i128, Ty::Bool)),
+            Punct::GtEq => Some(((a >= b) as i128, Ty::Bool)),
+            Punct::Amp | Punct::Pipe | Punct::Hat if a >= 0 && b >= 0 => {
+                // Non-negative operands make 128-bit bitwise ops agree with every narrower width;
+                // negative signed bit patterns would need width-aware masking, so don't fold them.
+                let v = match op {
+                    Punct::Amp => a & b,
+                    Punct::Pipe => a | b,
+                    _ => a ^ b,
+                };
+                arith(Some(v))
+            }
+            // `Shl`/`Shr` need width/signedness helpers with panic on bad shift amounts; leave
+            // those to the runtime helper so the diagnostic path stays identical.
+            _ => None,
+        }
+    }
+
     fn binary_operand_types(&mut self, lhs: &Expr, rhs: &Expr, site: &Expr) -> Result<(Ty, Ty), CgError> {
         let mut l = self.prog.ty(lhs.span).cloned().or_else(|| self.prog.ty(site.span).cloned());
         let mut r = self.prog.ty(rhs.span).cloned();
@@ -4562,6 +4664,33 @@ mod tests {
         // §1: `bool` is `uint8_t` with only 0x00/0x01 legal, and `<stdbool.h>` is not in the contract.
         assert!(t.contains("return 1u;"), "{t}");
         assert!(!t.contains("return true;"), "{t}");
+    }
+
+    /// Constant folding: pure literal integer binary expressions become one typed constant, while
+    /// every shape that has an observable failure mode (overflow, divide by zero, `MIN / -1`) stays
+    /// as the checked runtime helper so the panic and its source location are preserved.
+    #[test]
+    fn literal_integer_binary_expressions_fold_only_when_checked_safe() {
+        let t = emit_of("fn f() -> i32 { 2 + 3 * 4 }\nfn g() -> bool { 2 < 3 }\nfn h() -> u8 { 0xF0u8 & 0x3Cu8 }\nfn k() -> i32 { 10 / 3 }\nfn m() -> i32 { -7 % 4 }");
+        assert!(t.contains("INT32_C(14)"), "arithmetic folds:\n{t}");
+        assert!(!t.contains("infy_mul_i32") && !t.contains("infy_add_i32"), "no helper for folded arithmetic:\n{t}");
+        assert!(t.contains("return 1;"), "comparison folds to bool 1:\n{t}");
+        assert!(!t.contains("infy_lt"), "comparison needs no helper:\n{t}");
+        assert!(t.contains("UINT8_C(48)"), "bitwise and folds at u8 width:\n{t}");
+        assert!(t.contains("INT32_C(3)"), "division folds to truncating 3:\n{t}");
+        assert!(t.contains("INT32_C(-3)"), "remainder keeps the dividend sign:\n{t}");
+
+        // failure modes must NOT fold
+        let over = emit_of("fn f() -> i32 { 2147483647i32 + 1 }");
+        assert!(over.contains("infy_add_i32"), "overflow stays checked:\n{over}");
+        let dz = emit_of("fn f() -> i32 { 1 / 0 }");
+        assert!(dz.contains("infy_div_i32"), "divide by zero stays checked:\n{dz}");
+        let mn = emit_of("fn f() -> i32 { -2147483648i32 / -1 }");
+        assert!(mn.contains("infy_div_i32"), "MIN / -1 stays checked:\n{mn}");
+        let uf = emit_of("fn f() -> u8 { 10u8 - 20u8 }");
+        assert!(uf.contains("infy_sub_u8"), "underflow stays checked:\n{uf}");
+        let sh = emit_of("fn f() -> u32 { 1u32 << 3 }");
+        assert!(sh.contains("infy_shl_u32"), "shifts stay on their helper:\n{sh}");
     }
 
     // ------------------------------------------------------------ §4.1 representations

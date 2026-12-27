@@ -2038,7 +2038,7 @@
       不再可复现），并给 `infy artifact info` 的 `resource_keys` 出行 + 一条命令级探针。
       做完之前**不许**写"锁键声明已被真程序校验"——今天校验的代码在，喂它的表还恒空。
 
-- [ ] F71 **C 侧 `infy_art_read_file` 的 meta 区段越界校验比 Rust 少两格（`events` 与 `rodata`）⇒ 同一份坏字节两侧结论不同**（F18 轮读代码时发现）：
+- [x] F71 **C 侧 `infy_art_read_file` 的 meta 区段越界校验比 Rust 少两格（`events` 与 `rodata`）⇒ 同一份坏字节两侧结论不同**（F18 轮读代码时发现）：
       Rust 侧 `src/artifact.rs:869-882` 对 **8** 个区段做 `off+len > blob_len ⇒ Bad::SegmentRangeEscapesBlob`
       （strings/chains/nodes/ifbc/sum/export/**events**/**rodata**），注释还写着"The range check
       `infy_art_read_file` performs"；C 侧 `runtime/infy_rt.c:3125-3130` 那一条只列了 **6** 个 ——
@@ -2049,6 +2049,13 @@
       那一格改成 `blob_len+1`，期望 `infy_art_read_file` 返回 -1 且 `infy artifact sections` 也拒绝同一份字节；
       改前该断言必须红（现形判据 = `scripts/f18-dump-compare.sh` 的 `compare` 之外再加一条拒绝探针）。
       注意这条一动 `infy_rt.c` 就动产物字节（宿主镜像），换数走 `scripts/sync-doc-numbers-f18.py` 的形状另写一份。
+      **cloud-daily-20261227 完成**：`runtime/infy_rt.c` 的 8 段范围校验补齐 `events` + `rodata`（与 Rust
+      `artifact.rs:869-882` 同一张表）；`test_rt.c` 新增 mode 4/5 两个坏产物（events/rodata len=blob_len+1）
+      断言 `infy_art_read_file` 返回 -1 且 blob 保持 0（C harness **32436 assertions / 0 failures**，F71 前
+      为 32426，+10）；`cli::tests::artifact_sections_refuses_events_or_rodata_segment_escaping_the_blob`
+      锁定命令级 `infy artifact sections|info` 对两份坏字节都退 **7**；`scripts/f71-refuse-probe.sh --apply`
+      在真 tour 产物上实测 `good`（C rc=0 / Rust rc=0）、`bad-events`（C rc=1 / Rust rc=7）、
+      `bad-rodata`（C rc=1 / Rust rc=7）⇒ `SUMMARY fails=0`。Linux 全量单测 **714 passed / 0 failed**。
 
 ### 阶段 G：竞品对标 —— 竞品的优点逐个超越，竞品的已知缺陷逐个封死
 
@@ -2457,11 +2464,14 @@
   在本轮调研中**没能定位到一手页面**（swift-guppy 两处 404、仓库搜索零命中）⇒ 不作为任何一条 G 的立论依据。
 
 ## 2. 当前指针
-> **cloud-daily-20261227 轮（云主机）：F67、F68 勾 `[x]`，下一任务 F69；F71/F72/F73/F74 仍未修**。
+> **cloud-daily-20261227 轮（云主机）：F67、F68、F71 勾 `[x]`，下一任务 F69（F70 需先把 std.* 调用接进 codegen）；F72/F73/F74 仍未修**。
 > F67：§5.5 item 可见性在 Rust 前端按 8 类 item 落地（`sema.rs` 的 `visibility_allows` / `require_visible`）；
 > F68：§9.7 新增 `E-0571`「dirhash 形态不合法」（D-76），`scripts/check-doc-codes.py` 机检文档码号引用；
 > Unix 适配清掉 Linux 26 条基线失败（`infy_rt.c` 缺 `<stddef.h>`、链接器 PE 标志按平台分流、conformance
-> `@HOST_OS@` 占位符、Python 解释器选择优先稳定且能力表随版本发布者），Linux 单测 **712 passed / 0 failed**。
+> `@HOST_OS@` 占位符、Python 解释器选择优先稳定且能力表随版本发布者），Linux 基线 **674/26 → 0 failed**；
+> 编译器优化：`codegen` 整型字面量二元表达式常量折叠（溢出/除零/`MIN / -1`/移位仍走 checked 助手），
+> 新增 `literal_integer_binary_expressions_fold_only_when_checked_safe`；F71 补 C 侧两格越界校验与
+> `scripts/f71-refuse-probe.sh`；Linux 单测 **714 passed / 0 failed**。
 >
 > **cron-67 轮收尾（2026-11-29）：F66 勾 `[x]`，下一任务 F67；F72/F73/F74 仍未修**。
 > `dump_of` 已由 F60 使用；本轮只将两个测试函数名改为 snake_case。**700 passed / 0 failed** 不变，test target 告警 **2 → 0**，check **exit 0 / 0 warning**。实现与本段同一提交；推送结果以日志与独立 API 回查为准。

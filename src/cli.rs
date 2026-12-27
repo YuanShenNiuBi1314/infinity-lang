@@ -3644,6 +3644,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// F71: the Rust reader already refuses both `events` and `rodata` escaping the blob; this locks
+    /// in the *command* answer on the same bytes — `infy artifact sections` must reject both shapes
+    /// (exit 7 via `E-0605`), not just the `nodes` segment the artifact unit test exercises.
+    #[test]
+    fn artifact_sections_refuses_events_or_rodata_segment_escaping_the_blob() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("scratch")
+            .join("cli-artifact-f71");
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let base = container_with_sums(&[]);
+        for (tag, off) in [("events", artifact::meta_off::EVENTS), ("rodata", artifact::meta_off::RODATA)] {
+            let mut bytes = base.clone();
+            let t = artifact::parse_trailer(&bytes, crate::VERSION.ifabi).expect("valid base trailer");
+            let meta_at = t.blob_off as usize + t.meta.off as usize;
+            bytes[meta_at + off + 4..meta_at + off + 8].copy_from_slice(&(t.blob_len + 1).to_le_bytes());
+            let tr = bytes.len() - artifact::TRAILER_SIZE;
+            let crc = crate::btrack::crc32(&bytes[tr..tr + 56]);
+            bytes[tr + 56..tr + 60].copy_from_slice(&crc.to_le_bytes());
+            let path = dir.join(format!("extend-{tag}.inf"));
+            std::fs::write(&path, &bytes).expect("write corrupt artifact");
+            assert_eq!(
+                artifact_cmd(&["sections".to_string(), path.to_string_lossy().to_string()], &[]),
+                exit::CHECKSUM,
+                "F71: {tag} 越界必须被 `infy artifact sections` 拒绝"
+            );
+            assert_eq!(
+                artifact_cmd(&["info".to_string(), path.to_string_lossy().to_string()], &[]),
+                exit::CHECKSUM,
+                "F71: {tag} 越界必须被 `infy artifact info` 拒绝"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // ---------------------------------------------------------------- §5.8 阶段 [10]：.inf sum ↔ lock
 
     /// §5.8 item 1's shape: `h1:` + standard base64 of the raw 32-byte Merkle root. `seed` only has

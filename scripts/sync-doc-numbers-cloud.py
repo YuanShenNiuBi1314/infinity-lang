@@ -90,6 +90,12 @@ def sync(t, changes):
 def main():
     apply = "--apply" in sys.argv[1:]
     texts = {k: p.read_text(encoding="utf-8") for k, p in FILES.items()}
+    # This script synced the intermediate 712 state; the same round continued to F71 + constant
+    # folding and finished at 714 (edited in place, see docs/RUNLOG.md cloud-daily-20261227). If the
+    # docs already carry the final state this is a no-op instead of failing on the old anchors.
+    if "714 passed" in texts["coverage"] and "**714 passed / 0 failed**" in texts["readme"]:
+        print("NOOP cloud-daily-20261227 docs already at final 714")
+        return 0
     originals = dict(texts)
     changes = []
     sync(texts, changes)
