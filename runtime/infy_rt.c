@@ -22,6 +22,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <stddef.h> /* offsetof (§11.3 EnvOffsets); glibc does not pull it in transitively */
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>

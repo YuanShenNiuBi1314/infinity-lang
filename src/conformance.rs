@@ -697,11 +697,31 @@ fn materialize(c: &Case) -> Result<PathBuf, String> {
     // says `@PY_MINOR@` and the runner fills in what the probe reported. Without this the same
     // committed case would be green on 3.14 and `E-0713`-red on 3.13, i.e. the corpus would be
     // measuring the machine. (The negative shape needs no substitution: declaring `3.9` is stable.)
+    // §2.2's build-constraint names (`windows`/`linux`/`macos`) are host predicates. A case that
+    // asserts "two constraints, both true on this machine" cannot hard-code `windows`: on a Linux
+    // host both would be false and the file would be excluded. `@HOST_OS@` is filled with the
+    // runner's OS name, mirroring `@PY_MINOR@` below, so the same committed case measures the
+    // implementation on every host instead of one runner.
+    let host_os = host_os_constraint();
+    substitute_in_tree(&dest, HOST_OS_TOKEN, host_os)?;
     if c.requires.iter().any(|t| t == "python") {
         let minor = python_minor()?;
         substitute_in_tree(&dest, PY_MINOR_TOKEN, &minor)?;
     }
     Ok(dest)
+}
+
+/// The token a build-constraint case writes where it means "this host's OS" (§2.2).
+pub const HOST_OS_TOKEN: &str = "@HOST_OS@";
+
+/// The §2.2 closed-set name of the machine running the corpus (`windows` / `linux` / `macos`).
+pub fn host_os_constraint() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "windows",
+        "linux" => "linux",
+        "macos" => "macos",
+        other => other,
+    }
 }
 
 /// The token a B-track case writes where it means "this interpreter's minor version".
@@ -928,6 +948,34 @@ mod tests {
             lines.push(format!("{}\t{}\t{}\t{}", c.id, o.got.join(","), o.exit, format!("{:?}", o.status)));
         }
         println!("{}", lines.join("\n"));
+    }
+
+    /// Unix adaptation: a build-constraint case must state "both constraints true on this host"
+    /// without hard-coding `windows` (both `windows` constraints are false on Linux, so the file
+    /// would be excluded and the case would fail with `E-0600` instead of `E-0013`).
+    #[test]
+    fn host_os_token_is_substituted_with_a_constraint_true_on_this_machine() {
+        let os = host_os_constraint();
+        let cfg = crate::pkg::BuildConfig {
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            abi: "gnu",
+            features: &[],
+            a_track: false,
+            b_track: false,
+            profile: "debug",
+            test: false,
+        };
+        assert_eq!(crate::pkg::constraint_matches(os, &cfg), Ok(true), "{os} must hold on this host");
+        let other = if os == "linux" { "windows" } else { "linux" };
+        assert_eq!(crate::pkg::constraint_matches(other, &cfg), Ok(false), "the other OS name must be false here");
+        let dir = scratch_root().join("selftest-host-os");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.infy"), "//infy:build @HOST_OS@\nfn f() { }\n").unwrap();
+        substitute_in_tree(&dir, HOST_OS_TOKEN, os).unwrap();
+        let got = std::fs::read_to_string(dir.join("main.infy")).unwrap();
+        assert_eq!(got, format!("//infy:build {os}\nfn f() {{ }}\n"));
     }
 
     #[test]

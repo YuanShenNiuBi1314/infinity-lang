@@ -1633,10 +1633,21 @@ fn stage9(
         }
     }
     // §7.3 forbids timestamps in the identity; GNU ld writes one into the COFF header unless
-    // told not to, and a stamped image can never be byte-reproducible.
-    cmd.arg("-Wl,--no-insert-timestamp")
-        .arg("-o")
-        .arg(&exe);
+    // told not to, and a stamped image can never be byte-reproducible. PE-only: binutils on ELF
+    // targets rejects `--no-insert-timestamp` (and on macOS ld64 does not know either flag).
+    // Linux ELF instead carries a `.note.gnu.build-id` by default whose value depends on the link
+    // inputs; dropping it keeps two builds of the same tree byte-identical.
+    if triple.contains("windows") {
+        cmd.arg("-Wl,--no-insert-timestamp");
+    } else if triple.contains("linux") {
+        cmd.arg("-Wl,--build-id=none");
+    }
+    if !triple.contains("windows") {
+        // mingw folds libm into the C runtime; ELF toolchains keep `fmod`/`fmodf` (used by
+        // `infy_remf64`/`infy_remf32`) in a separate libm that must be linked explicitly.
+        cmd.arg("-lm");
+    }
+    cmd.arg("-o").arg(&exe);
     let out = cmd
         .output()
         .map_err(|e| format!("`{} …` 无法启动：{e}", plan.cc))?;

@@ -806,12 +806,39 @@ pub fn find_python() -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    for cand in ["python", "python3"] {
-        if probe_version(Path::new(cand)).is_some() {
-            return Some(PathBuf::from(cand));
+    // Stage [6a] can only consume a minor whose capability table this toolchain ships
+    // (`CapTable::shipped`: py 3.13 / 3.14) and whose `.pyc` magic matches that table's frozen
+    // value — a pre-release interpreter (e.g. 3.14.0rc1 still wrote magic 3625) is rejected by
+    // `check_probe_version` as `E-0713`. A Unix host may have an older `python3` first on PATH
+    // (distro 3.12) next to a newer versioned binary, so search versioned names first, fall back
+    // to the generic ones, and prefer a final release whose minor is shipped. Windows ships
+    // `python` (3.14), Unix usually `python3.13` / `python3.14`; no candidate is invented here.
+    let mut first_any: Option<PathBuf> = None;
+    let mut first_shipped: Option<PathBuf> = None;
+    for cand in ["python3.14", "python3.13", "python", "python3"] {
+        let path = Path::new(cand);
+        let Some(version) = probe_version(path) else { continue };
+        if first_any.is_none() {
+            first_any = Some(PathBuf::from(cand));
+        }
+        if first_shipped.is_none() && interpreter_matches_shipped_table(&version) {
+            first_shipped = Some(PathBuf::from(cand));
         }
     }
-    None
+    first_shipped.or(first_any)
+}
+
+/// Does a probed interpreter version (`3.13.6`, `3.14.0rc1`, …) name a final release whose minor
+/// has a capability table shipped with this toolchain? Pre-releases are excluded because CPython
+/// freezes the `.pyc` magic only at release: 3.14.0rc1 still reports 3625 while the 3.14 table
+/// (and `known_magics`) pins 3627.
+fn interpreter_matches_shipped_table(version: &str) -> bool {
+    let parts: Vec<&str> = version.split('.').collect();
+    if parts.len() < 3 || !parts[2].chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let minor = format!("{}.{}", parts[0], parts[1]);
+    CapTable::shipped("py", &minor).is_some()
 }
 
 pub fn probe_version(python: &Path) -> Option<String> {
@@ -5796,5 +5823,18 @@ mod tests {
         let d = f60_return_const_dump(PyConst::Tuple(vec![PyConst::Int(1)]));
         let v = lower(&d, &cap("3.13"), &HostSigTable::new()).unwrap_err();
         assert!(v.iter().any(|x| x.code == "E-0712" && x.item == "RETURN_CONST"), "{:?}", items(&v));
+    }
+
+    /// Unix adaptation: `find_python()` must prefer a final release whose minor has a shipped
+    /// capability table. The cloud host originally had only distro Python 3.12 (no table), and a
+    /// pre-release 3.14.0rc1 still writes `.pyc` magic 3625 while the 3.14 table pins 3627.
+    #[test]
+    fn interpreter_selection_requires_a_final_release_with_a_shipped_table() {
+        assert!(interpreter_matches_shipped_table("3.13.6"));
+        assert!(interpreter_matches_shipped_table("3.14.11"));
+        assert!(!interpreter_matches_shipped_table("3.14.0rc1"), "pre-release magic is not frozen yet");
+        assert!(!interpreter_matches_shipped_table("3.15.0"));
+        assert!(!interpreter_matches_shipped_table("3.12.11"), "3.12 has no shipped capability table");
+        assert!(!interpreter_matches_shipped_table("3.14"), "a bare major.minor has no release component");
     }
 }

@@ -17,6 +17,7 @@
 #include "infy_rt_internal.h"
 
 #include <math.h>
+#include <stddef.h> /* offsetof: glibc does not pull it in transitively */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
