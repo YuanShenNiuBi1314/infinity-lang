@@ -2093,3 +2093,13 @@ clause 为 §3.12、group 为 `G_PAT`；规范原有 210 码，扩展后 211 码
 * **(b) `E-0181` 只给真实建议。** 码表 help 与 sema note/help 统一为“改用字符串字面量格式串（本实现未提供动态格式串入口）”，不得再出现 `fmt_dynamic` 推荐。
 * **(c) 证据。** `cargo test --offline --lib -j 1` 为 **700 passed / 0 failed**（`codes` 9→10、`sema` 75→76）；release CLI **5/5 PASS**；2 处变异全部证红并按字节 + SHA-256 + CRLF 恢复。
 * **(d) 边界。** 本条只记录动态格式化未实现，不声称 §10.11 的 `write_fmt`/`fmt_dynamic` 可用，也不改变 `fmt(...)`/`fmt!(...)` 对字面量格式串的既有支持。
+
+
+## D-76 F68 新增 `E-0571`「dirhash 形态不合法」，与 `E-0560` 分离
+
+§9.7 的 05xx 表原本止于 `E-0570`，而 §5.8 要求把“dirhash 形态读不懂”与“dirhash 不匹配”分开报告（BACKLOG G28）。F68 在 §9.7 追加 `E-0571`，规范码数由 210 改为 211；`src/codes.rs` 同步加入该条，表合计变为 212（规范 211 + F61 单独裁定的 `E-0075`）。
+
+* **(a) 适用范围。** `E-0571` 只用于形态非法：缺 `h1:` 前缀、非标准 base64、解码不是 32 字节，以及 `.inf sum` 区长度不是 12 的整数倍。真正的校验和不一致仍由 `E-0560` 报告；`E-0561`/`E-0562` 的 sumdb 语义不变，仍不发射。
+* **(b) 退出码。** 形态不合法与校验和不匹配同属 §13.4 的 7 档，不新增退出码。
+* **(c) 引用回核。** 新增 `scripts/check-doc-codes.py` 把规范表行、`docs/BACKLOG.md` §1 与 `docs/RUNLOG.md` 中的每个码号回核到 `src/codes.rs`；唯一白名单是历史假账 `E-0580`/`E-0583`，它们必须保留为“不存在”的可见记录。
+* **(d) 证据。** 修改 `cli::tests::an_undecidable_dirhash_is_refused_without_being_called_e_0560` 与 `a_ragged_sum_region_is_refused_as_container_damage`，断言 `error[E-0571]:` 且仍不含 `error[E-0560]`；`codes::tests::table_is_complete` 锁定 212 条（E 148 / W 22 / R 40 / N 2）与 `E-0571` 元数据；`python3 scripts/check-doc-codes.py` 输出 `PASS codes=212 ... problems=0`。

@@ -22,14 +22,22 @@
    除非用户当轮明确要求。宿主相关代码必须用 `cfg` / 宏隔离，不得为了 Linux 删掉 NT 路径。
 3. 若通用任务被外部条件卡住，按 `docs/BACKLOG.md` §0 第 2 步记下卡点，跳到下一个可做的通用项。
 
-### 云机当前基线（2026-12-27 首次上云实测）
+### 云机当前基线（2026-12-27 首次上云实测；同日 cloud-daily-20261227 轮清到 0 失败）
 
-- `cargo check --offline --lib -j 1`：**exit 0**；`cargo test --offline --lib -j 1`：**674 passed / 26 failed**
-  （Windows 基线是 700/0，CI 只有 Windows runner，Linux 从未跑过）。
-- 26 条失败集中在两处根因：
-  1. `btrack` 的能力表查找按 Windows 路径分隔符拼 `IFBC-CAP-py-*.toml`，Linux 找不到表（约 13 条）；
-  2. `runtime/infy_rt.c` 在 Linux 下编不过：`offsetof(InfyEnvSnapshot, …)` 处类型未定义（`cli`/`conformance` 的
-     端到端用例因此 `infy run/build` 退 6，约 13 条）。
+- 首次上云实测：`cargo check --offline --lib -j 1` exit 0；`cargo test --offline --lib -j 1` **674 passed / 26 failed**
+  （Windows 基线 700/0，CI 只有 Windows runner）。
+- 26 条失败的真实根因（2026-12-27 复核，早先“能力表按 Windows 分隔符”的判断不准确）：
+  1. 构建期 Python：云机默认 `python3` 是 3.12，而工具链只随版本发 3.13 / 3.14 能力表；且 uv 的
+     3.14.0rc1 尚未冻结 `.pyc` magic（3625 ≠ 表里的 3627）。**已在用户目录装好 CPython 3.14.11**
+     （`~/.local/bin/python3.14`，正式版，magic 3627），`btrack::find_python()` 改为优先选择
+     “正式版且能力表随版本发布”的解释器，再退回 `python`/`python3`。
+  2. `runtime/infy_rt.c` 缺 `<stddef.h>`（mingw 传递包含、glibc 不包含）⇒ `offsetof(InfyEnvSnapshot, …)` 编不过；
+     Linux 链接还需要 `-lm`（`fmod`/`fmodf`）且不能传 PE 专用 `-Wl,--no-insert-timestamp`（改为
+     `-Wl,--build-id=none`）。
+  3. conformance 的 `2-lexical-0007` 硬编码 `//infy:build windows`，Linux 上两条约束都为假；运行器新增
+     `@HOST_OS@` 占位符（同 `@PY_MINOR@` 的思路）。
+- 清掉后基线：**712 passed / 0 failed**（Windows 口径下 F67 的 10 条 `sema` 锁点 + 2 条 Unix 适配锁点也应在
+  Windows 通过；若某轮在云机发现新失败，不得让它比上一轮多）。
 - 规矩：**每轮离开时不得让失败数变多**；修 Linux 基线属于第 2 优先级（Unix 适配），修一条勾一条。
 
 ## 3. 每一轮的固定步骤（云主机版）

@@ -1995,7 +1995,7 @@
       另加 `pub(crate)` 与 `pub(<path>)` 两档），全量 Linux 单测 **684 passed / 26 failed**（开工基线
       674/26，26 条失败仍是既有的平台基线，0 新增失败；Windows 口径 700/0 不变）。
 
-- [ ] F68 **本 BACKLOG 自己写过不存在的诊断码，且 §9.7 缺「dirhash 形态不合法」那一档码**（F16 轮实测）：
+- [x] F68 **本 BACKLOG 自己写过不存在的诊断码，且 §9.7 缺「dirhash 形态不合法」那一档码**（F16 轮实测）：
       F16 的旧验收行原文是「不一致 → 用已有的 §5.8 族码（`E-0580`/`E-0583`）」，而这两个码**全仓零命中**：
       `spec/infinity_lang_spec.md` 的 §9.7 那张 05xx 表（1436–1452）到 `E-0570` 为止，`src/codes.rs` 的 05xx
       段也只到 `E-0570`（`codes.rs:1050`）—— 唯一的命中处就是这一行本身。F16 轮按规范落 `E-0560`，
@@ -2007,6 +2007,11 @@
       因为新增要连动 `codes.rs:2054 table_is_complete` 的 210/146 两条合计，且规范没给语义）。
       验收：① 一条脚本/测试把 §1 与 `docs/RUNLOG.md` 里引用的每个码号回核到 `codes.rs`；② §9.7 的 05xx
       补一档"dirhash 形态不合法"并把 `sum_verify_text` 的那三条无码消息换成它（须先记偏差）。
+      **cloud-daily-20261227 完成**：① `scripts/check-doc-codes.py` 回核 `src/codes.rs`（212 条）、规范表行
+      （181 行）、`docs/BACKLOG.md` §1（379 处已解析 + 4 处历史假账白名单）、`docs/RUNLOG.md`（312 处已解析 +
+      2 处白名单），输出 `PASS codes=212 ... problems=0`；② §9.7 追加 `E-0571`（偏差 **D-76**），规范码数
+      210→211，`codes.rs` 212 条（E 148 / W 22 / R 40 / N 2），`sum_verify_text` 的区长度非 12 倍数与 dirhash
+      形态非法两类消息都改为 `error[E-0571]:`，对应两条 cli 锁点断言新码且仍不出现 `error[E-0560]`。
 
 - [ ] F69 **`.inf sum` 的运行时自校验没有落点：C 侧把 sum 区读进 meta 之后没人碰**（F16 轮量到，未改）：
       `runtime/infy_rt.c` 的 `parse_meta_record`（:3034-3035）与 `infy_art_parse_trailer`（:2988）都取了
@@ -2452,9 +2457,11 @@
   在本轮调研中**没能定位到一手页面**（swift-guppy 两处 404、仓库搜索零命中）⇒ 不作为任何一条 G 的立论依据。
 
 ## 2. 当前指针
-> **cloud-daily-20261227 轮（云主机）：F67 勾 `[x]`，下一任务 F68；F72/F73/F74 仍未修**。
-> §5.5 item 可见性在 Rust 前端已按 8 类 item 落地（`sema.rs` 的 `visibility_allows` / `require_visible`），
-> 新增 11 条锁点；Linux 基线 26 条平台失败待 Unix 适配清掉（btrack 能力表路径 / `infy_rt.c` `InfyEnvSnapshot`）。
+> **cloud-daily-20261227 轮（云主机）：F67、F68 勾 `[x]`，下一任务 F69；F71/F72/F73/F74 仍未修**。
+> F67：§5.5 item 可见性在 Rust 前端按 8 类 item 落地（`sema.rs` 的 `visibility_allows` / `require_visible`）；
+> F68：§9.7 新增 `E-0571`「dirhash 形态不合法」（D-76），`scripts/check-doc-codes.py` 机检文档码号引用；
+> Unix 适配清掉 Linux 26 条基线失败（`infy_rt.c` 缺 `<stddef.h>`、链接器 PE 标志按平台分流、conformance
+> `@HOST_OS@` 占位符、Python 解释器选择优先稳定且能力表随版本发布者），Linux 单测 **712 passed / 0 failed**。
 >
 > **cron-67 轮收尾（2026-11-29）：F66 勾 `[x]`，下一任务 F67；F72/F73/F74 仍未修**。
 > `dump_of` 已由 F60 使用；本轮只将两个测试函数名改为 snake_case。**700 passed / 0 failed** 不变，test target 告警 **2 → 0**，check **exit 0 / 0 warning**。实现与本段同一提交；推送结果以日志与独立 API 回查为准。

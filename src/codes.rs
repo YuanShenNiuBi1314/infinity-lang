@@ -1066,6 +1066,15 @@ pub static ALL: &[CodeInfo] = &[
         clause: "§5.10",
         group: G_MOD,
     },
+    CodeInfo {
+        code: "E-0571",
+        level: LV_E,
+        title: "dirhash 形态不合法",
+        note: "`h1:` 前缀缺失 / 非标准 base64 / 解码后不是 32 字节 / `.inf sum` 区长度不是 12 的整数倍",
+        help: "用 `pkg::dirhash` 重算或回滚依赖；与 `E-0560`「校验和不匹配」分开（F68，D-76）",
+        clause: "§5.8",
+        group: G_MOD,
+    },
     // ---- 06xx：构建/链接/工具链/可复现
     CodeInfo {
         code: "E-0600",
@@ -2060,13 +2069,14 @@ mod tests {
         }
     }
 
-    /// §9.1 claims 210 codes; the tables carry 209 and `E-0093` comes from §9.6 prose.
-    /// F61 adds the separately adjudicated pattern-mismatch code `E-0075` (D-73).
+    /// The spec now carries 211 codes after F68 appended `E-0571` to §9.7 (its tables used to
+    /// carry 209 and `E-0093` came from §9.6 prose; F61 added `E-0075` (D-73), D-76 adds `E-0571`).
+    /// `codes.rs` therefore lists 211 + the one separately adjudicated F61 code = 212.
     #[test]
     fn table_is_complete() {
         assert!(count() >= 200, "码表不完整：{}", count());
-        assert_eq!(count(), 211, "规范 210 码 + F61 的 E-0075");
-        assert_eq!(codes_with_prefix('E').len(), 147);
+        assert_eq!(count(), 212, "规范 211 码（含 F68 的 E-0571）+ F61 的 E-0075");
+        assert_eq!(codes_with_prefix('E').len(), 148);
         assert_eq!(codes_with_prefix('W').len(), 22);
         assert_eq!(codes_with_prefix('R').len(), 40);
         assert_eq!(codes_with_prefix('N').len(), 2);
@@ -2074,6 +2084,11 @@ mod tests {
         assert_eq!(pattern.title, "模式与 scrutinee 类型不匹配");
         assert_eq!(pattern.clause, "§3.12");
         assert_eq!(pattern.group, G_PAT);
+        let shape = lookup("E-0571").expect("F68 的 E-0571 必须在表中");
+        assert_eq!(shape.title, "dirhash 形态不合法");
+        assert_eq!(shape.clause, "§5.8");
+        assert_eq!(shape.group, G_MOD);
+        assert_ne!(shape.note, lookup("E-0560").expect("E-0560").note, "两条码的语义必须分开");
     }
 
     /// F65: `E-0181` must not send users to an API this toolchain does not provide.

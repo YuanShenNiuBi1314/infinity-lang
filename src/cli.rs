@@ -2311,20 +2311,20 @@ fn resolve_lock_path(explicit: Option<&String>, artifact_path: &Path) -> Option<
 /// §13.4's exit code (7 = the checksum family; 0 = every row matched, or there was nothing to
 /// match, which the text says out loud instead of leaving to the exit code).
 ///
-/// BACKLOG F16's acceptance line names `E-0580`/`E-0583`; §9.7 has no such rows (grep the spec and
-/// `codes.rs` — the `05xx` table stops at `E-0570`). The §5.8 family is `E-0560`/`E-0561`/`E-0562`
-/// (`spec/infinity_lang_spec.md:1449-1451`), and “产物记的 dirhash ≠ `MODULE.infy.lock`” is exactly
-/// what `E-0560` states, so that is what gets emitted. `E-0561`/`E-0562` are the sumdb half and stay
-/// un-emitted on purpose — the note appended below says why that is not a pass.
+/// A dirhash this tool cannot even parse is **not** an `E-0560` mismatch: F68 added `E-0571`
+/// (D-76) for the shape violation and the ragged `.inf sum` region, keeping “can't read the hash”
+/// and “hash differs” on separate lines (BACKLOG G28). `E-0560` stays for real disagreements;
+/// `E-0561`/`E-0562` are the sumdb half and stay un-emitted on purpose — the note appended below
+/// says why that is not a pass.
 fn sum_verify_text(rows: &[artifact::SumRec], region_len: u32, lock: &pkg::Lock, lock_src: &Path) -> (String, i32) {
     const REC: usize = artifact::SUM_REC_BYTES;
     let mut out = String::new();
     let mut fails: Vec<String> = Vec::new();
     if region_len as usize % REC != 0 {
         out.push_str(&format!(
-            "error: `.inf sum` 区 {region_len} 字节不是 {REC} 的整数倍 —— 容器里的依赖清单本身坏了，逐行比对没法开始\n  \
+            "error[E-0571]: `.inf sum` 区 {region_len} 字节不是 {REC} 的整数倍 —— 容器里的依赖清单本身坏了，逐行比对没法开始\n  \
              = note: §7.4 定死一行 = `package_pool, version_pool, dirhash_pool` 三个 u32 = {REC} 字节。这是**容器完整性**\
-             问题，不计进 E-0560 的“dirhash 不符”，两条别混\n"
+             问题（形态不合法），不计进 E-0560 的“dirhash 不符”，两条别混\n"
         ));
         return (out, exit::CHECKSUM);
     }
@@ -2337,10 +2337,9 @@ fn sum_verify_text(rows: &[artifact::SumRec], region_len: u32, lock: &pkg::Lock,
     for r in rows {
         if let Err(why) = dirhash_shape(&r.dirhash) {
             fails.push(format!(
-                "error: {}@{} 的 dirhash `{}` 读不了：{why} —— 本命令**判不了**它，因此也不放行。\n  \
+                "error[E-0571]: {}@{} 的 dirhash `{}` 读不了：{why} —— 本命令**判不了**它，因此也不放行。\n  \
                  = note: 这**不是** E-0560 的“不符”：拿一个比不了的串去报“校验和不匹配”，会把语法错伪装成换包\
-                 （BACKLOG G28 要求的两条分离）。§9.7 的 05xx 也没有“dirhash 形态不合法”那一档码，所以这里只能不带码\
-                 地硬阻断（登记 F68）\n",
+                 （BACKLOG G28 要求的两条分离）。§9.7 的 05xx 以 E-0571 专管“dirhash 形态不合法”（F68，D-76）\n",
                 r.package, r.version, r.dirhash
             ));
             continue;
@@ -3796,8 +3795,8 @@ mod tests {
         let _ = std::fs::remove_file(&lk);
     }
 
-    /// 读不懂的 dirhash ≠ 校验和不匹配（G28 要求的两条分离）。§9.7 的 05xx 也没有「形态不合法」这一档
-    /// 码，所以这两条都是不带码的硬阻断，登记成 F68 而不是挪用 E-0560。
+    /// 读不懂的 dirhash ≠ 校验和不匹配（G28 要求的两条分离）。F68 补上 §9.7 的 `E-0571`
+    /// 「dirhash 形态不合法」；它专管形态，仍然不许被报成 `E-0560`。
     #[test]
     fn an_undecidable_dirhash_is_refused_without_being_called_e_0560() {
         let lock = pkg::Lock { dirh: vec![("github.com/user/x".to_string(), "1.0.0".to_string(), dirhash(1))], ..Default::default() };
@@ -3813,6 +3812,7 @@ mod tests {
             }];
             let (report, code) = sum_verify_text(&rows, artifact::SUM_REC_BYTES as u32, &lock, Path::new("MODULE.infy.lock"));
             assert_eq!(code, exit::CHECKSUM, "{bad} 不该放行");
+            assert!(report.contains("error[E-0571]:"), "{bad} 必须带形态码 E-0571：{report}");
             assert!(report.contains("判不了"), "{bad}: {report}");
             assert!(report.contains(why), "{bad} 的理由该是「{why}」：{report}");
             // 盯发射形态 `error[E-0560]:` 而不是裸码：这三条自己的免责声明里就写着 E-0560 这个名，
@@ -3829,6 +3829,7 @@ mod tests {
         let rows = sums_of(&lock);
         let (report, code) = sum_verify_text(&rows, 2 * artifact::SUM_REC_BYTES as u32 + 1, &lock, Path::new("MODULE.infy.lock"));
         assert_eq!(code, exit::CHECKSUM);
+        assert!(report.contains("error[E-0571]:"), "{report}");
         assert!(report.contains("不是 12 的整数倍"), "{report}");
         assert!(report.contains("容器完整性"), "{report}");
         assert!(!report.contains("error[E-0560]"), "{report}");
