@@ -133,6 +133,7 @@ pub struct StructInfo {
 #[derive(Clone, Debug)]
 pub struct EnumInfo {
     pub name: String,
+    pub package: String,
     pub module: String,
     pub vis: Visibility,
     /// variant name → (payload types, discriminant)
@@ -194,10 +195,12 @@ pub struct NodeDesc {
     pub host_event: Option<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct TraitInfo {
     pub name: String,
+    pub package: String,
     pub module: String,
+    pub vis: Visibility,
     pub methods: Vec<String>,
     pub associated: Vec<String>,
     pub is_unsafe: bool,
@@ -229,6 +232,7 @@ pub enum ResolvedItem {
 pub struct ConstInfo {
     pub name: String,
     pub package: String,
+    pub vis: Visibility,
     pub ty: Ty,
     pub value: Option<ConstValue>,
     pub file: FileId,
@@ -361,6 +365,10 @@ pub struct Checker<'a> {
     cur_link_unit: Option<String>,
     collecting: bool,
     expected_ty: Option<Ty>,
+    /// §5.5: `(span.start, span.end, name)` already reported as `E-0210`, so one reference that is
+    /// re-visited by several passes (declaration + body, or two type-resolution calls) yields one
+    /// diagnosis, not a cascade.
+    vis_seen: HashSet<(u32, u32, String)>,
 }
 
 impl<'a> Checker<'a> {
@@ -371,6 +379,7 @@ impl<'a> Checker<'a> {
             chain_nodes: Vec::new(), cur_node: 0, cur_chain: None, closure_counter: 0, manifest_module: module.to_string(), in_unsafe: false,
             a_track_declared: false, b_track_versions: Vec::new(), link_unit_names: Vec::new(),
             cur_link_unit: None, collecting: false, expected_ty: None,
+            vis_seen: HashSet::new(),
         }
     }
 
@@ -392,6 +401,46 @@ impl<'a> Checker<'a> {
             d = d.help(x);
         }
         self.h.emit(d);
+    }
+
+    // ---------------------------------------------------------------- §5.5 item visibility
+
+    /// §5.5: is an item declared in `decl_pkg` with `vis` visible from the package being checked?
+    /// Same package is always visible; otherwise `pub` is open, `pub(crate)` is limited to the
+    /// declaring module (the manifest module and the packages under it), `pub(<path>)` to that
+    /// path and its subtree, and an unmarked item (or `priv`) is private.
+    fn visibility_allows(&self, decl_pkg: &str, vis: &Visibility) -> bool {
+        if decl_pkg == self.package {
+            return true;
+        }
+        match vis {
+            Visibility::Pub => true,
+            Visibility::Private | Visibility::Priv => false,
+            Visibility::PubCrate => {
+                let under = |p: &str| p == self.manifest_module || p.starts_with(&format!("{}/", self.manifest_module));
+                under(decl_pkg) && under(&self.package)
+            }
+            Visibility::PubTo(path) => {
+                let path = path.trim_end_matches('/');
+                self.package == path || self.package.starts_with(&format!("{path}/"))
+            }
+        }
+    }
+
+    /// Emit `E-0210` once per referenced item/span when §5.5 does not allow the reference.
+    fn require_visible(&mut self, span: Span, name: &str, decl_pkg: &str, vis: &Visibility, kind: &str) {
+        if self.visibility_allows(decl_pkg, vis) {
+            return;
+        }
+        if !self.vis_seen.insert((span.start, span.end, name.to_string())) {
+            return;
+        }
+        let note = match vis {
+            Visibility::PubCrate => format!("§5.5：`{name}` 是 `pub(crate)`（仅声明所在 module 可见），声明于 `{decl_pkg}`，引用点在 `{}`", self.package),
+            Visibility::PubTo(p) => format!("§5.5：`{name}` 是 `pub({p})`（仅该路径及其子树可见），声明于 `{decl_pkg}`，引用点在 `{}`", self.package),
+            _ => format!("§5.5：`{name}` 声明于 `{decl_pkg}`，引用点在 `{}`，跨 package 引用私有项", self.package),
+        };
+        self.emit("E-0210", span, format!("访问 package 私有{kind}"), name, Some(note), Some("在声明处加 `pub`（或 `pub(crate)` / `pub(<路径>)`）".into()));
     }
 
     fn push_scope(&mut self) {
@@ -448,6 +497,13 @@ impl<'a> Checker<'a> {
                             }
                         }
                         if argtys.is_empty() {
+                            if let Some(si) = self.prog.struct_by_name(&base) {
+                                let (pkg, vis) = (self.prog.structs[si].package.clone(), self.prog.structs[si].vis.clone());
+                                self.require_visible(t.span, &base, &pkg, &vis, "struct");
+                            } else if let Some(ei) = self.prog.enum_by_name(&base) {
+                                let (pkg, vis) = (self.prog.enums[ei].package.clone(), self.prog.enums[ei].vis.clone());
+                                self.require_visible(t.span, &base, &pkg, &vis, "enum");
+                            }
                             Ty::Named(base)
                         } else {
                             // Unknown generic name: keep it named so a missing type is `E-0131`.
@@ -487,6 +543,9 @@ impl<'a> Checker<'a> {
     fn dyn_ty(&mut self, name: &str, span: Span) -> Ty {
         if self.collecting {
             return Ty::Dyn(name.to_string());
+        }
+        if let Some((pkg, vis)) = self.prog.traits.iter().find(|tr| tr.name == name).map(|tr| (tr.package.clone(), tr.vis.clone())) {
+            self.require_visible(span, name, &pkg, &vis, "trait");
         }
         if let Some(tr) = self.prog.traits.iter().find(|tr| tr.name == name) {
             if !tr.object_safe {
@@ -758,7 +817,7 @@ impl<'a> Checker<'a> {
                         None => Ty::Invalid,
                     };
                     let idx = self.prog.statics.len();
-                    self.prog.statics.push(ConstInfo { name: name.clone(), package: package.to_string(), ty: t, value: None, file: it.span.file, span: it.span, is_mut: *is_mut });
+                    self.prog.statics.push(ConstInfo { name: name.clone(), package: package.to_string(), vis: it.vis.clone(), ty: t, value: None, file: it.span.file, span: it.span, is_mut: *is_mut });
                     self.prog.by_path.insert((package.to_string(), name.clone()), ResolvedItem::Static(idx));
                 }
             }
@@ -770,9 +829,25 @@ impl<'a> Checker<'a> {
                 self.collect_item(it, package);
             }
         }
+        self.check_impl_trait_visibility(files);
         self.evaluate_statics(files);
         self.check_initializers(files);
         self.collecting = false;
+    }
+
+    /// §5.5: `impl Trait for T` names a trait; one declared in another package must be visible.
+    /// Run after every declaration is registered so declaration order cannot hide the check.
+    fn check_impl_trait_visibility(&mut self, files: &[(FileId, String, ParsedFile)]) {
+        for (file, package, pf) in files {
+            self.file = *file;
+            self.package = package.clone();
+            for it in &pf.items {
+                let ItemKind::Impl { trait_: Some(path), .. } = &it.kind else { continue };
+                let Some(tr_name) = path.last().cloned() else { continue };
+                let Some((pkg, vis)) = self.prog.traits.iter().find(|t| t.name == tr_name).map(|t| (t.package.clone(), t.vis.clone())) else { continue };
+                self.require_visible(it.span, &tr_name, &pkg, &vis, "trait");
+            }
+        }
     }
 
     fn evaluate_statics(&mut self, files: &[(FileId, String, ParsedFile)]) {
@@ -828,7 +903,7 @@ impl<'a> Checker<'a> {
     fn declare_const(&mut self, it: &Item, package: &str) {
         let ItemKind::Const { name, .. } = &it.kind else { return };
         let idx = self.prog.consts.len();
-        self.prog.consts.push(ConstInfo { name: name.clone(), package: package.to_string(), ty: Ty::Invalid, value: None, file: it.span.file, span: it.span, is_mut: false });
+        self.prog.consts.push(ConstInfo { name: name.clone(), package: package.to_string(), vis: it.vis.clone(), ty: Ty::Invalid, value: None, file: it.span.file, span: it.span, is_mut: false });
         self.prog.by_path.insert((package.to_string(), name.clone()), ResolvedItem::Const(idx));
     }
 
@@ -928,7 +1003,7 @@ impl<'a> Checker<'a> {
                 }
                 let repr_c = it.attrs.iter().any(|a| a.name() == "repr" && a.has_ident("C"));
                 let idx = self.prog.enums.len();
-                self.prog.enums.push(EnumInfo { name: name.clone(), module: self.manifest_module.clone(), vis: it.vis.clone(), variants: vs, variant_field_names: field_names, repr_c, span });
+                self.prog.enums.push(EnumInfo { name: name.clone(), package: package.to_string(), module: self.manifest_module.clone(), vis: it.vis.clone(), variants: vs, variant_field_names: field_names, repr_c, span });
                 self.prog.by_path.insert((package.to_string(), name.clone()), ResolvedItem::Enum(idx));
             }
             ItemKind::Trait { name, items, is_unsafe, .. } => {
@@ -941,7 +1016,7 @@ impl<'a> Checker<'a> {
                 });
                 let object_safe = object_safe_method.is_none();
                 let idx = self.prog.traits.len();
-                self.prog.traits.push(TraitInfo { name: name.clone(), module: self.manifest_module.clone(), methods, associated, is_unsafe: *is_unsafe, object_safe, object_safe_method });
+                self.prog.traits.push(TraitInfo { name: name.clone(), package: package.to_string(), module: self.manifest_module.clone(), vis: it.vis.clone(), methods, associated, is_unsafe: *is_unsafe, object_safe, object_safe_method });
                 self.prog.by_path.insert((package.to_string(), name.clone()), ResolvedItem::Trait(idx));
                 if !object_safe && it.attrs.iter().any(|a| a.name() == "object_safe_required") {
                     self.emit("E-0167", span, "trait 非对象安全", name, Some("泛型方法、Self 返回类型或不可分发方法使 dyn 不可用（§4.14）".into()), None);
@@ -1577,6 +1652,10 @@ impl<'a> Checker<'a> {
                     }
                 },
                 LinkageStmt::Start { chain, node, .. } => {
+                    if let Some(ci) = self.prog.lookup_chain(chain) {
+                        let (pkg, vis) = (self.prog.chains[ci].package.clone(), self.prog.chains[ci].vis.clone());
+                        self.require_visible(lb.span, chain, &pkg, &vis, "chain");
+                    }
                     if self.prog.lookup_chain(chain).is_none() {
                         self.emit("E-0800", lb.span, "链不存在", format!("start(chain = {chain})"), Some("§8.2：链名编译期必须可解析".into()), None);
                     } else if let Some(StartNode::Anchor(a)) = node {
@@ -1972,16 +2051,26 @@ impl<'a> Checker<'a> {
                     return Ty::Invalid;
                 }
                 if let Some(idx) = self.const_index(name, None) {
+                    let (pkg, vis) = (self.prog.consts[idx].package.clone(), self.prog.consts[idx].vis.clone());
+                    self.require_visible(e.span, name, &pkg, &vis, "const");
                     return self.prog.consts[idx].ty.clone();
                 }
-                if let Some(s) = self.prog.statics.iter().find(|s| s.name == *name) {
-                    return s.ty.clone();
+                if let Some(si) = self.prog.statics.iter().position(|s| s.name == *name) {
+                    let (pkg, vis) = (self.prog.statics[si].package.clone(), self.prog.statics[si].vis.clone());
+                    self.require_visible(e.span, name, &pkg, &vis, "static");
+                    return self.prog.statics[si].ty.clone();
                 }
-                if let Some(f) = self.prog.fns.iter().find(|f| f.name == *name && f.self_ty.is_none()) {
-                    return Ty::Fn { params: f.params.iter().map(|(_, t)| t.clone()).collect(), ret: Some(Box::new(f.ret.clone())) };
+                if let Some(fi) = self.prog.fns.iter().position(|f| f.name == *name && f.self_ty.is_none()) {
+                    let (pkg, vis) = (self.prog.fns[fi].package.clone(), self.prog.fns[fi].vis.clone());
+                    let is_event = self.prog.fns[fi].is_event;
+                    self.require_visible(e.span, name, &pkg, &vis, if is_event { "event" } else { "fn" });
+                    let params = self.prog.fns[fi].params.iter().map(|(_, t)| t.clone()).collect();
+                    let ret = Some(Box::new(self.prog.fns[fi].ret.clone()));
+                    return Ty::Fn { params, ret };
                 }
                 if let Some(ei) = self.prog.enum_by_name(name) {
-                    let _ = ei;
+                    let (pkg, vis) = (self.prog.enums[ei].package.clone(), self.prog.enums[ei].vis.clone());
+                    self.require_visible(e.span, name, &pkg, &vis, "enum");
                     return Ty::Named(name.clone());
                 }
                 // §4.1: Some/None/Ok/Err are constructors of the built-in Option/Result. Treating
@@ -2277,6 +2366,10 @@ impl<'a> Checker<'a> {
             ExprKind::StructLit { path, fields, rest } => {
                 let tn = path.last().cloned().unwrap_or_default();
                 let si = self.prog.struct_by_name(&tn);
+                if let Some(si) = si {
+                    let (pkg, vis) = (self.prog.structs[si].package.clone(), self.prog.structs[si].vis.clone());
+                    self.require_visible(e.span, &tn, &pkg, &vis, "struct");
+                }
                 for (fname, v) in fields {
                     let field_ty = si.and_then(|si| self.prog.structs[si].fields.iter().find(|(n, _, _)| n == fname).map(|(_, ty, _)| ty.clone()));
                     let vt = match &field_ty {
@@ -2804,13 +2897,29 @@ impl<'a> Checker<'a> {
         if let Some((_, alias)) = self.prog.import_map.iter().find(|(_, (p, _))| p.split('/').last().map(|s| s == owner).unwrap_or(false)) {
             let _ = alias;
         }
-        if let Some(f) = self.prog.fns.iter().find(|f| f.name == format!("{owner}::{last}") || (f.name == last && base_of(&f.self_ty.clone().unwrap_or(Ty::Invalid)) == owner)) {
-            return Ty::Fn { params: f.params.iter().map(|(_, t)| t.clone()).collect(), ret: Some(Box::new(f.ret.clone())) };
+        if let Some(fi) = self.prog.fns.iter().position(|f| f.name == format!("{owner}::{last}") || (f.name == last && base_of(&f.self_ty.clone().unwrap_or(Ty::Invalid)) == owner)) {
+            if self.prog.fns[fi].self_ty.is_none() && !self.prog.fns[fi].name.contains("::") {
+                let (pkg, vis) = (self.prog.fns[fi].package.clone(), self.prog.fns[fi].vis.clone());
+                let is_event = self.prog.fns[fi].is_event;
+                self.require_visible(e.span, &last, &pkg, &vis, if is_event { "event" } else { "fn" });
+            }
+            let params = self.prog.fns[fi].params.iter().map(|(_, t)| t.clone()).collect();
+            let ret = Some(Box::new(self.prog.fns[fi].ret.clone()));
+            return Ty::Fn { params, ret };
         }
         if let Some(idx) = self.const_index(&last, Some(&owner)) {
+            let (pkg, vis) = (self.prog.consts[idx].package.clone(), self.prog.consts[idx].vis.clone());
+            self.require_visible(e.span, &last, &pkg, &vis, "const");
             return self.prog.consts[idx].ty.clone();
         }
-        if self.prog.struct_by_name(&owner).is_some() || self.prog.enum_by_name(&owner).is_some() {
+        if let Some(si) = self.prog.struct_by_name(&owner) {
+            let (pkg, vis) = (self.prog.structs[si].package.clone(), self.prog.structs[si].vis.clone());
+            self.require_visible(e.span, &owner, &pkg, &vis, "struct");
+            return Ty::Named(owner);
+        }
+        if let Some(ei) = self.prog.enum_by_name(&owner) {
+            let (pkg, vis) = (self.prog.enums[ei].package.clone(), self.prog.enums[ei].vis.clone());
+            self.require_visible(e.span, &owner, &pkg, &vis, "enum");
             return Ty::Named(owner);
         }
         // §5.3 step 5: an undeclared module prefix.
@@ -2910,6 +3019,8 @@ impl<'a> Checker<'a> {
 
     fn check_enum_ctor(&mut self, call: &Expr, owner: &str, variant: &str, args: &[CallArg]) -> Option<Ty> {
         let ei = self.prog.enum_by_name(owner)?;
+        let (pkg, vis) = (self.prog.enums[ei].package.clone(), self.prog.enums[ei].vis.clone());
+        self.require_visible(call.span, owner, &pkg, &vis, "enum");
         let Some((_, payload, _)) = self.prog.enums[ei].variants.iter().find(|(name, _, _)| name == variant).cloned() else {
             self.emit(
                 "E-0101",
@@ -3032,6 +3143,11 @@ impl<'a> Checker<'a> {
             }
             return Ty::Invalid;
         };
+        if self.prog.fns[fi].self_ty.is_none() && !self.prog.fns[fi].name.contains("::") {
+            let (pkg, vis) = (self.prog.fns[fi].package.clone(), self.prog.fns[fi].vis.clone());
+            let is_event = self.prog.fns[fi].is_event;
+            self.require_visible(call.span, &name, &pkg, &vis, if is_event { "event" } else { "fn" });
+        }
         // §4.1 constructor calls: Ok(v) / Err(e) / Some(v) / None type themselves from the argument.
         {
             let arg_ty = if args.is_empty() { Ty::Invalid } else { self.check_expr(&args[0].expr) };
@@ -4109,7 +4225,7 @@ mod tests {
         assert_eq!(d.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), vec!["E-0131"], "{d:?}");
         let d = multi_diags(&[
             ("a", "const N: u8 = 1;"),
-            ("c", "const N: u32 = 4;"),
+            ("c", "pub const N: u32 = 4;"),
             ("b", "const N: u32 = 7; fn f() -> u32 { N } fn g() -> u32 { c::N }"),
         ]);
         assert!(d.iter().all(|(c, _)| !c.starts_with('E')), "{d:?}");
@@ -4594,11 +4710,18 @@ mod tests {
             "use t/p::Job\nfn g(j: &Job) -> u32 { j.id }",
         );
         assert!(c.contains(&"E-0210".to_string()), "{c:?}");
+        // F67: the type itself is package-private too, so the clean half marks both the type and
+        // the field `pub` — an unmarked `struct Job` is now refused across packages on its own.
+        let c = codes_across_packages(
+            "pub struct Job { pub id: u32 }",
+            "use t/p::Job\nfn g(j: &Job) -> u32 { j.id }",
+        );
+        assert!(!c.contains(&"E-0210".to_string()), "{c:?}");
         let c = codes_across_packages(
             "struct Job { pub id: u32 }",
             "use t/p::Job\nfn g(j: &Job) -> u32 { j.id }",
         );
-        assert!(!c.contains(&"E-0210".to_string()), "{c:?}");
+        assert!(c.contains(&"E-0210".to_string()), "unmarked type is package-private: {c:?}");
     }
 
     /// Two packages in one module: `a` declares, `b` references. Only what `b` says is asserted, so
@@ -4627,4 +4750,191 @@ mod tests {
         );
         h.diags.iter().map(|d| d.code.clone()).collect()
     }
+
+    // ------------------------------------------------------------- §5.5 item visibility (F67)
+
+    /// Build one package per entry and return only the diagnostics raised in the LAST package
+    /// (the cross-package reference site); diagnostics from the declaring packages are ignored.
+    fn diags_from_last_package(module: &str, entries: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut sources = Sources::default();
+        let mut files = Vec::new();
+        for (i, (pkg, body)) in entries.iter().enumerate() {
+            let f = sources.add(format!("f{i}/mod.infy"), format!("package pkg{i}\n\n{body}\n"));
+            files.push((f, (*pkg).to_string()));
+        }
+        let mut h = Handler::default();
+        let mut parsed = Vec::new();
+        for (f, pkg) in &files {
+            let lexed = lexer::lex_file(&sources, *f, &mut h);
+            let pf = parser::parse(&sources, *f, &lexed, &mut h);
+            parsed.push((*f, pkg.clone(), pf));
+        }
+        let last = files[files.len() - 1].0;
+        check_files(&sources, &mut h, module, &parsed, false, vec![], vec![]);
+        h.diags.iter().filter(|d| d.file == last).map(|d| (d.code.clone(), d.title.clone())).collect()
+    }
+
+    fn last_codes(module: &str, entries: &[(&str, &str)]) -> Vec<String> {
+        diags_from_last_package(module, entries).into_iter().map(|(c, _)| c).collect()
+    }
+
+    fn e0210_count(codes: &[String]) -> usize {
+        codes.iter().filter(|c| c.as_str() == "E-0210").count()
+    }
+
+    /// §5.5: an unmarked `fn` is package-private. Cross-package call ⇒ one `E-0210`; `pub` or
+    /// same-package call ⇒ none. The pair is the regression net for the item-level rule (before
+    /// F67 only struct *fields* were judged).
+    #[test]
+    fn private_fn_is_e0210_across_packages_only() {
+        let hidden = ("t/p", "fn secret() -> u32 { 1 }");
+        let open = ("t/p", "pub fn secret() -> u32 { 1 }");
+        let caller = ("t/q", "fn g() -> u32 { secret() }");
+        let c = last_codes("t/p", &[hidden, caller]);
+        assert_eq!(e0210_count(&c), 1, "{c:?}");
+        let c = last_codes("t/p", &[open, caller]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+        let c = last_codes("t/p", &[hidden, ("t/p", "fn g() -> u32 { secret() }")]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+    }
+
+    /// §5.5 lists `event` beside `fn`; the registry stores it as a function, so it must be judged
+    /// the same way and still report the `event` kind in the title.
+    #[test]
+    fn private_event_is_e0210_across_packages_only() {
+        let hidden = ("t/p", "event tick() { }");
+        let open = ("t/p", "pub event tick() { }");
+        let caller = ("t/q", "fn g() { tick(); }");
+        let c = last_codes("t/p", &[hidden, caller]);
+        assert_eq!(e0210_count(&c), 1, "{c:?}");
+        let d = diags_from_last_package("t/p", &[hidden, caller]);
+        assert!(d.iter().any(|(code, title)| code == "E-0210" && title.contains("event")), "{d:?}");
+        let c = last_codes("t/p", &[open, caller]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+        let c = last_codes("t/p", &[hidden, ("t/p", "fn g() { tick(); }")]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+    }
+
+    /// §5.5 `struct`: the type name itself is package-private until marked `pub` (fields are a
+    /// separate question already pinned above).
+    #[test]
+    fn private_struct_is_e0210_across_packages_only() {
+        let hidden = ("t/p", "struct S { pub x: u32 }");
+        let open = ("t/p", "pub struct S { pub x: u32 }");
+        let caller = ("t/q", "use t/p::S\nfn g(s: &S) -> u32 { s.x }");
+        let c = last_codes("t/p", &[hidden, caller]);
+        assert!(e0210_count(&c) >= 1, "{c:?}");
+        let c = last_codes("t/p", &[open, caller]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+        let c = last_codes("t/p", &[hidden, ("t/p", "fn g(s: &S) -> u32 { s.x }")]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+        // struct literal is a separate reference site
+        let c = last_codes("t/p", &[hidden, ("t/q", "fn h() -> S { S { x: 1 } }")]);
+        assert!(e0210_count(&c) >= 1, "{c:?}");
+    }
+
+    /// §5.5 `enum`: type position and constructor path both judge the enum's visibility.
+    #[test]
+    fn private_enum_is_e0210_across_packages_only() {
+        let hidden = ("t/p", "enum E { A, B(u32) }");
+        let open = ("t/p", "pub enum E { A, B(u32) }");
+        let caller = ("t/q", "fn g(x: E) -> E { x }");
+        let c = last_codes("t/p", &[hidden, caller]);
+        assert!(e0210_count(&c) >= 1, "{c:?}");
+        let c = last_codes("t/p", &[open, caller]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+        let c = last_codes("t/p", &[hidden, ("t/p", "fn g(x: E) -> E { x }")]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+        let c = last_codes("t/p", &[hidden, ("t/q", "fn h() -> E { E::A }")]);
+        assert!(e0210_count(&c) >= 1, "{c:?}");
+    }
+
+    /// §5.5 `trait`: `dyn T` and `impl T for X` are the two reference sites that cross a package.
+    #[test]
+    fn private_trait_is_e0210_across_packages_only() {
+        let hidden = ("t/p", "trait Speak { fn speak(&self) -> u32 { 1 } }");
+        let open = ("t/p", "pub trait Speak { fn speak(&self) -> u32 { 1 } }");
+        let caller = ("t/q", "fn g(x: &dyn Speak) {}");
+        let c = last_codes("t/p", &[hidden, caller]);
+        assert!(e0210_count(&c) >= 1, "{c:?}");
+        let c = last_codes("t/p", &[open, caller]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+        let c = last_codes("t/p", &[hidden, ("t/p", "fn g(x: &dyn Speak) {}")]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+        let impler = ("t/q", "struct W { pub a: u32 }\nimpl Speak for W { }");
+        let c = last_codes("t/p", &[hidden, impler]);
+        assert!(e0210_count(&c) >= 1, "{c:?}");
+        let c = last_codes("t/p", &[open, impler]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+    }
+
+    /// §5.5 `const`: in a path `p::C` the owner selects the declaring package, and a private const
+    /// there is refused; `pub` and same-package reads are not.
+    #[test]
+    fn private_const_is_e0210_across_packages_only() {
+        let hidden = ("t/p", "const C: u32 = 1;");
+        let open = ("t/p", "pub const C: u32 = 1;");
+        let caller = ("t/q", "fn g() -> u32 { p::C }");
+        let c = last_codes("t/p", &[hidden, caller]);
+        assert_eq!(e0210_count(&c), 1, "{c:?}");
+        let c = last_codes("t/p", &[open, caller]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+        let c = last_codes("t/p", &[hidden, ("t/p", "fn g() -> u32 { C }")]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+    }
+
+    /// §5.5 `static`: a bare identifier resolves across packages today, so that is the site that has
+    /// to judge visibility.
+    #[test]
+    fn private_static_is_e0210_across_packages_only() {
+        let hidden = ("t/p", "static S: u32 = 1;");
+        let open = ("t/p", "pub static S: u32 = 1;");
+        let caller = ("t/q", "fn g() -> u32 { S }");
+        let c = last_codes("t/p", &[hidden, caller]);
+        assert_eq!(e0210_count(&c), 1, "{c:?}");
+        let c = last_codes("t/p", &[open, caller]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+        let c = last_codes("t/p", &[hidden, ("t/p", "fn g() -> u32 { S }")]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+    }
+
+    /// §5.5 `chain`: the other package reaches it through `start(chain = K)`.
+    #[test]
+    fn private_chain_is_e0210_across_packages_only() {
+        let hidden = ("t/p", "fn step() {}\nchain K { step(); }");
+        let open = ("t/p", "fn step() {}\npub chain K { step(); }");
+        let caller = ("t/q", "fn step() {}\nchain M { step(); { start(chain = K); } }");
+        let c = last_codes("t/p", &[hidden, caller]);
+        assert_eq!(e0210_count(&c), 1, "{c:?}");
+        let c = last_codes("t/p", &[open, caller]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+        let c = last_codes("t/p", &[hidden, ("t/p", "fn step() {}\nchain M { step(); { start(chain = K); } }")]);
+        assert_eq!(e0210_count(&c), 0, "{c:?}");
+    }
+
+    /// §5.5 `pub(crate)`: visible inside the declaring module (manifest module and its sub-packages),
+    /// refused from another module's package.
+    #[test]
+    fn pub_crate_is_limited_to_the_declaring_module() {
+        let item = ("t/p", "pub(crate) fn inside() -> u32 { 1 }");
+        let outside = last_codes("t/p", &[item, ("t/q", "fn g() -> u32 { inside() }")]);
+        assert_eq!(e0210_count(&outside), 1, "{outside:?}");
+        let inside = last_codes("t/p", &[item, ("t/p/sub", "fn g() -> u32 { inside() }")]);
+        assert_eq!(e0210_count(&inside), 0, "{inside:?}");
+        let same = last_codes("t/p", &[item, ("t/p", "fn g() -> u32 { inside() }")]);
+        assert_eq!(e0210_count(&same), 0, "{same:?}");
+    }
+
+    /// §5.5 `pub(<path>)`: visible to that path and its subtree only.
+    #[test]
+    fn pub_path_is_limited_to_that_subtree() {
+        let item = ("t/p", "pub(t::q) fn only_q() -> u32 { 1 }");
+        let allowed = last_codes("t/p", &[item, ("t/q", "fn g() -> u32 { only_q() }")]);
+        assert_eq!(e0210_count(&allowed), 0, "{allowed:?}");
+        let subtree = last_codes("t/p", &[item, ("t/q/sub", "fn g() -> u32 { only_q() }")]);
+        assert_eq!(e0210_count(&subtree), 0, "{subtree:?}");
+        let other = last_codes("t/p", &[item, ("t/r", "fn g() -> u32 { only_q() }")]);
+        assert_eq!(e0210_count(&other), 1, "{other:?}");
+    }
+
 }

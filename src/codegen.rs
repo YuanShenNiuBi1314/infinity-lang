@@ -4401,7 +4401,9 @@ mod tests {
     #[test]
     fn cross_package_const_references_use_the_checked_package_symbol() {
         let text = emit_files(&[
-            ("a", "const N: u32 = 4;"),
+            // F67: `a::N` crosses a package boundary, so the declaring const is `pub` (§5.5);
+            // `b`'s own private `N` stays private and is read inside `b` only.
+            ("a", "pub const N: u32 = 4;"),
             ("b", "const N: u32 = 7;\nfn local() -> u32 { N }\nfn remote() -> u32 { a::N }"),
         ], Config::default()).expect("cross-package constants must emit");
         for (name, symbol) in [

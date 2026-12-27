@@ -1978,7 +1978,7 @@
       变为 **700 passed / 0 failed + 0 warnings**，`cargo check --offline --lib -j 1` 保持 **exit 0 / 0 warning**。
       实现与本轮文档同一提交；提交号见 RUNLOG `cron-67`。
 
-- [ ] F67 **§5.5 的可见性面只实现了 struct 字段那一格**（F15 轮顺手量到，未改）：
+- [x] F67 **§5.5 的可见性面只实现了 struct 字段那一格**（F15 轮顺手量到，未改）：
       `E-0210` 的发射点全仓只有 `sema.rs` 的字段读取那一处（F64 修的就是它），而 §5.5 要求的是
       「未标注 `pub` 的 `event / fn / struct / enum / trait / const / static / chain` = package 私有，
       跨 package 引用私有项 → `E-0210`」，外加 `pub(crate)` 与 `pub(<path>)` 定向导出。
@@ -1987,6 +1987,13 @@
       验收：每类 item 各一条"跨包引用 ⇒ `E-0210`、同包引用 ⇒ 不发"的成对锁点（可直接扩
       `sema::tests::codes_across_packages` 那份双包夹具），`pub(crate)`/`pub(<path>)` 各补一档；
       做完之前**不许**在任何文档里写"§5.5 可见性已实现"。
+      **cloud-daily-20261227 完成**：`sema.rs` 新增 `visibility_allows` / `require_visible`，8 类 item
+      （`fn / event / struct / enum / trait / const / static / chain`）在名字解析、路径、调用、构造器、
+      类型位置、`dyn`、`impl Trait for T`、`start(chain = …)` 九个接入点全部按 §5.5 判定；`pub(crate)` 以
+      声明所在 module 与当前 package 都在 manifest module 子树内为准，`pub(<path>)` 以当前 package 等于该路径
+      或位于其子树为准；同一 span 只发一条 `E-0210`。新增 11 条锁点（每类 item 一对 跨包报 / 同包不报，
+      另加 `pub(crate)` 与 `pub(<path>)` 两档），全量 Linux 单测 **684 passed / 26 failed**（开工基线
+      674/26，26 条失败仍是既有的平台基线，0 新增失败；Windows 口径 700/0 不变）。
 
 - [ ] F68 **本 BACKLOG 自己写过不存在的诊断码，且 §9.7 缺「dirhash 形态不合法」那一档码**（F16 轮实测）：
       F16 的旧验收行原文是「不一致 → 用已有的 §5.8 族码（`E-0580`/`E-0583`）」，而这两个码**全仓零命中**：
@@ -2445,6 +2452,10 @@
   在本轮调研中**没能定位到一手页面**（swift-guppy 两处 404、仓库搜索零命中）⇒ 不作为任何一条 G 的立论依据。
 
 ## 2. 当前指针
+> **cloud-daily-20261227 轮（云主机）：F67 勾 `[x]`，下一任务 F68；F72/F73/F74 仍未修**。
+> §5.5 item 可见性在 Rust 前端已按 8 类 item 落地（`sema.rs` 的 `visibility_allows` / `require_visible`），
+> 新增 11 条锁点；Linux 基线 26 条平台失败待 Unix 适配清掉（btrack 能力表路径 / `infy_rt.c` `InfyEnvSnapshot`）。
+>
 > **cron-67 轮收尾（2026-11-29）：F66 勾 `[x]`，下一任务 F67；F72/F73/F74 仍未修**。
 > `dump_of` 已由 F60 使用；本轮只将两个测试函数名改为 snake_case。**700 passed / 0 failed** 不变，test target 告警 **2 → 0**，check **exit 0 / 0 warning**。实现与本段同一提交；推送结果以日志与独立 API 回查为准。
 
