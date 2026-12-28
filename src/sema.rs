@@ -902,6 +902,24 @@ impl<'a> Checker<'a> {
 
     fn declare_const(&mut self, it: &Item, package: &str) {
         let ItemKind::Const { name, .. } = &it.kind else { return };
+        // F74: a duplicate `const` in the same package used to be pushed as a second ConstInfo
+        // while `by_path` was overwritten with its index — so path lookup could see the latter
+        // while `const_index`/`const_value` (bare-name lookup) saw the former. Reject it here,
+        // before it can enter const-eval or any downstream stage, and leave the first declaration
+        // (and its by_path entry) untouched.
+        if let Some(first) = self.prog.consts.iter().find(|c| c.name == *name && c.package == package) {
+            let first_span = first.span;
+            let _ = first_span;
+            self.emit(
+                "E-0053",
+                it.span,
+                "const 重复声明",
+                name,
+                Some(format!("同一 package `{package}` 内 const `{name}` 必须唯一（§5.4）")),
+                Some("改其中一个 const 的名字，或移到不同 package".into()),
+            );
+            return;
+        }
         let idx = self.prog.consts.len();
         self.prog.consts.push(ConstInfo { name: name.clone(), package: package.to_string(), vis: it.vis.clone(), ty: Ty::Invalid, value: None, file: it.span.file, span: it.span, is_mut: false });
         self.prog.by_path.insert((package.to_string(), name.clone()), ResolvedItem::Const(idx));
@@ -911,9 +929,10 @@ impl<'a> Checker<'a> {
         let mut pending: Vec<(usize, &Expr)> = files.iter().flat_map(|(_, _, pf)| &pf.items).filter_map(|it| match &it.kind {
             ItemKind::Const { init: Some(init), .. } => Some((it.span, init)),
             _ => None,
-        }).map(|(span, init)| {
-            let idx = self.prog.consts.iter().position(|c| c.span == span).expect("declared const");
-            (idx, init)
+        }).filter_map(|(span, init)| {
+            // F74: a rejected duplicate const never entered `prog.consts`, so its initializer
+            // must not be queued for const-eval either (that is what "不进入后续阶段" means).
+            self.prog.consts.iter().position(|c| c.span == span).map(|idx| (idx, init))
         }).collect();
         loop {
             let mut waiting = Vec::new();
@@ -1269,6 +1288,30 @@ impl<'a> Checker<'a> {
                 }
             }
             ItemKind::Const { .. } => {}
+            ItemKind::Static { ty, .. } => {
+                // F73: collect registered the declared type before traits were all in the table, so
+                // `dyn Nope` / `dyn Generic` sat on the static unresolved. Validate it now (once,
+                // alongside the body pass) and store the pruned type so later stages never see an
+                // unsafe or unknown trait in a static's layout.
+                if let Some(idx) = self.prog.statics.iter().position(|s| s.file == it.span.file && s.span == it.span) {
+                    let registered = self.prog.statics[idx].ty.clone();
+                    let concrete = match ty {
+                        Some(t) => self.validate_declared_dyn_types(t, &registered),
+                        None => Ty::Invalid,
+                    };
+                    self.prog.statics[idx].ty = concrete;
+                }
+            }
+            ItemKind::TypeAlias { name, ty, .. } => {
+                // F73: aliases were inserted with the collecting-time raw `Ty::Dyn(name)` and no
+                // check_item branch ever revisited them. Re-run the §4.14 resolution/pruning now
+                // and replace both the bare and package-qualified entries with the validated type.
+                let key = format!("{}::{}", self.package, name);
+                let registered = self.prog.aliases.get(&key).or_else(|| self.prog.aliases.get(name)).cloned().unwrap_or(Ty::Invalid);
+                let concrete = self.validate_declared_dyn_types(ty, &registered);
+                self.prog.aliases.insert(name.clone(), concrete.clone());
+                self.prog.aliases.insert(key, concrete);
+            }
             ItemKind::Impl { self_ty, items, .. } => {
                 let impl_idx = self.prog.impls.iter().position(|im| im.span == it.span);
                 let registered = impl_idx.map(|idx| self.prog.impls[idx].self_ty.clone()).unwrap_or(Ty::Invalid);
@@ -4178,6 +4221,36 @@ mod tests {
     /// §4.5 + §2.12: `N` in `[T; N]` is a compile-time constant, so a `const` read must produce the
     /// real element count. This was BACKLOG F11's silent half: `unwrap_or(0)` made `[u32; N]` a
     /// zero-length array and the layout engine sized the record from it.
+    /// F74 (§5.4): duplicate `const` in one package is rejected at stage [4] and never enters
+    /// const-eval / downstream; the first declaration owns both bare-name and path lookup, and a
+    /// same-named const in another package is never borrowed to fill the gap.
+    #[test]
+    fn duplicate_const_in_one_package_is_rejected_before_const_eval() {
+        let dup = "const K: u32 = 1;\nconst K: u32 = 2;\nfn f() -> u32 { K }";
+        let d = errors(dup);
+        assert_eq!(d, vec!["E-0053".to_string()], "dup must be exactly one E-0053: {d:?}");
+        let p = checked(dup);
+        assert_eq!(p.consts.len(), 1, "the rejected duplicate must not be registered");
+        assert_eq!(p.consts[0].span.start, 11, "the first declaration stays (offset of `const K` after package header)");
+        assert_eq!(p.consts[0].ty.text(), "u32");
+        assert_eq!(p.consts[0].value, Some(ConstValue::UInt(1)));
+        // `p::K` and bare `K` still agree on the first const: no second index for paths to grab.
+        match p.by_path.get(&("t/p".to_string(), "K".to_string())) {
+            Some(ResolvedItem::Const(idx)) => assert_eq!(*idx, 0),
+            other => panic!("by_path must point at the first const, got {other:?}"),
+        }
+        // Valid distinct consts are untouched.
+        clean("const A: u32 = 1;\nconst B: u32 = 2;\nfn f() -> u32 { A + B }");
+        // Cross-package same-name const: package `b`'s duplicate is rejected, and `f` must not
+        // borrow `a::N` (a different package's const) to resolve `N`.
+        let d = multi_diags(&[
+            ("a", "pub const N: u32 = 4;"),
+            ("b", "const N: u32 = 2;\nconst N: u32 = 3;\nfn f() -> u32 { N }"),
+        ]);
+        assert!(d.iter().filter(|(c, _)| c == "E-0053").count() == 1, "{d:?}");
+        assert!(d.iter().all(|(c, _)| !c.starts_with('E') || c == "E-0053"), "no cross-package borrow error: {d:?}");
+    }
+
     #[test]
     fn a_const_read_is_the_array_length() {
         clean("const N: u32 = 4;\nstruct S { pub a: [u32; N] }");
@@ -4246,6 +4319,37 @@ mod tests {
         assert_eq!(errors("trait Generic { fn make<T>(&self) -> u32; }\nstruct S { pub x: dyn Generic }"), vec!["E-0167"]);
         assert_eq!(field_ty("trait Generic { fn make<T>(&self) -> u32; }\nstruct S { pub x: dyn Generic }"), "<invalid>");
         clean("trait Shape { fn area(&self) -> f32; }\nstruct S { pub x: dyn Shape }");
+    }
+
+    /// F73 (§4.14): a `type` alias or `static` is a declared type just like a struct field.
+    /// Before the fix both were registered with the collecting-time raw `Ty::Dyn(name)` and never
+    /// revisited, so `dyn Nope` / `dyn Generic` produced no diagnostic and downstream layout saw
+    /// an unpruned dyn. The positive half pins the legal `dyn Trait` after traits exist.
+    #[test]
+    fn type_alias_and_static_dyn_types_are_validated_after_trait_registration() {
+        // TypeAlias — unknown trait and non-object-safe trait both rejected, alias pruned.
+        assert_eq!(errors("type A = dyn Nope;"), vec!["E-0131"]);
+        assert_eq!(checked("type A = dyn Nope;").aliases.get("A").map(|t| t.text().to_string()).as_deref(), Some("<invalid>"));
+        assert_eq!(errors("trait Generic { fn make<T>(&self) -> u32; }\ntype A = dyn Generic;"), vec!["E-0167"]);
+        assert_eq!(checked("trait Generic { fn make<T>(&self) -> u32; }\ntype A = dyn Generic;").aliases.get("A").map(|t| t.text().to_string()).as_deref(), Some("<invalid>"));
+        // Nested inside a combinator is visited too (the AST walk descends into type arguments).
+        assert_eq!(errors("type A = Option<dyn Nope>;"), vec!["E-0131"]);
+        assert_eq!(errors("trait Generic { fn make<T>(&self) -> u32; }\ntype A = Option<dyn Generic>;"), vec!["E-0167"]);
+        // Static — same two rejects; valid form keeps `dyn Shape`.
+        let bad_static = errors("static S: dyn Nope;");
+        assert!(bad_static.contains(&"E-0131".to_string()), "{bad_static:?}");
+        let bad_obj = errors("trait Generic { fn make<T>(&self) -> u32; }\nstatic S: dyn Generic;");
+        assert!(bad_obj.contains(&"E-0167".to_string()), "{bad_obj:?}");
+        let p_bad = checked("static S: dyn Nope;");
+        assert_eq!(p_bad.statics[0].ty.text(), "<invalid>");
+        let p_obj = checked("trait Generic { fn make<T>(&self) -> u32; }\nstatic S: dyn Generic;");
+        assert_eq!(p_obj.statics[0].ty.text(), "<invalid>");
+        // Positive: a legal trait declared after the alias/static (declaration order is not
+        // restrictive, §5.4) must stay `dyn Shape`, not be pruned to invalid.
+        clean("type A = dyn Shape;\nstatic S: dyn Shape;\ntrait Shape { fn area(&self) -> f32; }");
+        let ok = checked("type A = dyn Shape;\nstatic S: dyn Shape;\ntrait Shape { fn area(&self) -> f32; }");
+        assert_eq!(ok.aliases.get("A").map(|t| t.text().to_string()).as_deref(), Some("dyn Shape"));
+        assert_eq!(ok.statics[0].ty.text(), "dyn Shape");
     }
 
     /// The F10 family in the length slot: a value wider than a length was folded to its low half

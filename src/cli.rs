@@ -1291,6 +1291,12 @@ fn build_c(l: &Loaded, prog: &sema::Program, rest: &[String], cmd: &str) -> i32 
         module: l.manifest.module_path.clone(),
         test_harness: l.scope.test,
         bench: l.scope.bench,
+        // F69: the lock is read before stage [8] so the expected `.inf sum` set is compiled into
+        // the host image; stage [9] writes the same rows into the container.
+        expected_sums: lock_sum_rows(l)
+            .into_iter()
+            .map(|(package, version, dirhash)| codegen::ExpectedSum { package, version, dirhash })
+            .collect(),
     };
     let text = match codegen::emit(prog, &hc, &files, &l.sources, &cfg) {
         Ok(t) => t,
@@ -1596,6 +1602,14 @@ fn a_track_units(l: &Loaded, hc: &hir::HirCrate, work: &Path) -> Result<Vec<Path
     Ok(out)
 }
 
+/// §5.8/§7.4: the lock's `dirh` records in file order. Both stage [8] (the expected table compiled
+/// into the image, F69) and stage [9] (the `.inf sum` rows written into the container) consume this
+/// one helper, so the two sides can never drift on ordering or normalization.
+fn lock_sum_rows(l: &Loaded) -> Vec<(String, String, String)> {
+    let lock = pkg::Lock::parse(&std::fs::read_to_string(l.root.join(pkg::LOCK_NAME)).unwrap_or_default());
+    lock.dirh
+}
+
 fn stage9(
     l: &Loaded,
     hc: &hir::HirCrate,
@@ -1710,11 +1724,9 @@ fn stage9(
         Some(hir::HirEntry::Main(i)) => hc.items.get(i).map(|it| (artifact::ENTRY_MAIN, it.name().to_string())),
         None => None,
     };
-    let lock = pkg::Lock::parse(&std::fs::read_to_string(l.root.join(pkg::LOCK_NAME)).unwrap_or_default());
-    let sums = lock
-        .dirh
-        .iter()
-        .map(|(m, v, d)| artifact::SumRec { package: m.clone(), version: v.clone(), dirhash: d.clone() })
+    let sums = lock_sum_rows(l)
+        .into_iter()
+        .map(|(package, version, dirhash)| artifact::SumRec { package, version, dirhash })
         .collect();
     let p = &l.manifest.profile;
     let env_offsets = env_offset_rows(&hc.env)?;
@@ -4762,6 +4774,85 @@ fn main() { }
         assert_eq!(overridden[0].opts.max_width, 120);
         assert_eq!(fmt_cmd(&[excluded.to_string_lossy().into_owned()], true, false, None), exit::OK);
         assert_eq!(std::fs::read(&excluded).expect("排除文件仍可读"), b"not valid source");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F69 (§5.8/§7.4): a real `infy build` compiles the lock's dirh row into the host image and
+    /// writes the same row into `.inf sum`; running the artifact succeeds, while swapping the
+    /// blob's dirhash string or ragged-ing the section length is refused at startup with the
+    /// §9.2-shaped `error[E-0560]` and exit 3 (never a silent run).
+    #[test]
+    fn runtime_sum_self_check_refuses_a_swapped_or_ragged_sum_section() {
+        let dir = scratch_module(
+            "cli-f69-sumcheck",
+            "",
+            "#![entry_chain = \"Boom\"]\n\npackage embed\n\nchain Boom {\n    tick();\n}\n\n\
+             fn tick() -> u32 {\n    let a: u32 = 1u32;\n    a + 1u32\n}\n",
+        );
+        let h = "h1:ERERERERERERERERERERERERERERERERERERERERERE=";
+        std::fs::write(
+            dir.join(pkg::LOCK_NAME),
+            format!("req dep/core 1.2.3\ndirh dep/core 1.2.3 {h}\n"),
+        )
+        .expect("写 lock");
+        let p = dir.to_string_lossy().to_string();
+        let (l, prog, _summary, code) =
+            frontend(&[p.clone()], &[], &Scope::default()).expect("frontend 应返回结果");
+        assert_eq!(code, exit::OK, "fixture must check clean before build");
+        let cfile = dir.join("artifact.c");
+        let rest = vec!["--out".to_string(), cfile.to_string_lossy().into_owned()];
+        assert_eq!(build_c(&l, &prog, &rest, "infy build"), exit::OK, "fixture build must succeed");
+        let exe = cfile
+            .parent()
+            .expect("artifact dir")
+            .join(host_file_name("embed", &host_triple()));
+        let good = std::process::Command::new(&exe).output().expect("run built artifact");
+        assert_eq!(good.status.code(), Some(0), "good artifact stderr: {}", String::from_utf8_lossy(&good.stderr));
+
+        let bytes = std::fs::read(&exe).expect("读回产物");
+        let a = artifact::read(&bytes, crate::VERSION.ifabi).expect("产物必须可解析");
+        assert_eq!(a.sums().len(), 1, "one lock dirh row reaches .inf sum");
+        assert_eq!(a.sums()[0].dirhash, h, "the row carries the lock's dirhash");
+        let pool_entry = a
+            .pool
+            .iter()
+            .copied()
+            .find(|(off, len)| {
+                let s = &a.blob[*off as usize..(*off + *len) as usize];
+                s == h.as_bytes()
+            })
+            .expect("dirhash string must be interned in the blob pool");
+        let flip_at = a.trailer.blob_off as usize + pool_entry.0 as usize + pool_entry.1 as usize - 2;
+        let mut swapped = bytes.clone();
+        swapped[flip_at] = if swapped[flip_at] == b'A' { b'B' } else { b'A' };
+        std::fs::write(&exe, &swapped).expect("写回被换行的产物");
+        let bad = std::process::Command::new(&exe).output().expect("run swapped artifact");
+        let err = String::from_utf8_lossy(&bad.stderr);
+        assert_eq!(bad.status.code(), Some(exit::RUNTIME), "swapped .inf sum must exit 3: {err}");
+        assert!(err.contains("error[E-0560]: 校验和不匹配"), "diagnostic must be §9.2-shaped E-0560: {err}");
+        assert!(err.contains(".inf sum"), "the note names the section: {err}");
+        assert!(err.contains("构建期记录的期望依赖集不符"), "the note names the comparison: {err}");
+
+        let mut ragged = bytes.clone();
+        let len_at = a.trailer.blob_off as usize + a.trailer.meta.off as usize + 112 + 4;
+        ragged[len_at..len_at + 4].copy_from_slice(&13u32.to_le_bytes());
+        std::fs::write(&exe, &ragged).expect("写回 len 非 12 倍数的产物");
+        let bad2 = std::process::Command::new(&exe).output().expect("run ragged artifact");
+        let err2 = String::from_utf8_lossy(&bad2.stderr);
+        assert_eq!(bad2.status.code(), Some(exit::RUNTIME), "ragged .inf sum must exit 3: {err2}");
+        assert!(err2.contains("error[E-0560]: 校验和不匹配"), "{err2}");
+        assert!(err2.contains("12 的整数倍"), "the note names the ragged shape: {err2}");
+
+        // A region length that is a multiple of 12 but claims two rows while the lock has one is
+        // a row-count disagreement, not a shape error: still E-0560 and still exit 3.
+        let mut counted = bytes;
+        counted[len_at..len_at + 4].copy_from_slice(&24u32.to_le_bytes());
+        std::fs::write(&exe, &counted).expect("写回条数不符的产物");
+        let bad3 = std::process::Command::new(&exe).output().expect("run count-mismatch artifact");
+        let err3 = String::from_utf8_lossy(&bad3.stderr);
+        assert_eq!(bad3.status.code(), Some(exit::RUNTIME), "count mismatch must exit 3: {err3}");
+        assert!(err3.contains("error[E-0560]: 校验和不匹配"), "{err3}");
+        assert!(err3.contains("条数不符"), "the note names the row-count mismatch: {err3}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

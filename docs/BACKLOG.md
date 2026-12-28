@@ -1576,13 +1576,22 @@
       `infy build` 仍不能据此声称调用会生成或运行。验收：至少 `std.fs.read_to_str` 与
       `std.chain.id` 从同一 release 二进制走通 check → build → run，生成 C 中出现对应 native 符号；
       无 native 的 `std.net` 三条继续显式 `E-0202`，不得回退成假成功。
-- [ ] F73 **TypeAlias/Static 的 Dyn 声明未在 trait 注册后校验**（F52 终审发现，未改）：
+- [x] F73 **TypeAlias/Static 的 Dyn 声明未在 trait 注册后校验**（F52 终审发现，cloud-daily-20261228 修复）：
       `type A = dyn Nope;` 与 `static S: dyn Nope` 在 collect 期只登记 `Ty::Dyn`，`check_item`
       没有对应分支，未知 trait/非对象安全 trait 均无 `E-0131`/`E-0167`。验收：两类声明各有未知 trait
       与非对象安全 trait 反例、合法 trait 正例，并确认下游只收到 prune 后的类型。
-- [ ] F74 **同包重名 const 的登记索引与求值索引不一致**（F52 终审发现，未改）：
+      **cloud-daily-20261228 完成**：`src/sema.rs` 的 `check_item` 补 `ItemKind::Static` 与 `ItemKind::TypeAlias`
+      分支，在 trait 注册后调用 `validate_declared_dyn_types` 并写回 prune 后的类型（alias 同时写裸名与
+      `package::name` 两个键）；新增 `sema::tests::type_alias_and_static_dyn_types_are_validated_after_trait_registration`
+      锁定未知 trait `E-0131`、非对象安全 `E-0167`、`Option<dyn ...>` 嵌套与合法 `dyn Shape` 保持正例，失败类型为
+      `<invalid>`；`cargo test --offline --lib -j 1` **719 passed / 0 failed**。
+- [x] F74 **同包重名 const 的登记索引与求值索引不一致**（F52 终审发现，cloud-daily-20261228 修复）：
       `declare_const` 后者覆盖 `by_path`，而 `const_value`/`const_index` 的裸名查找取前者，值和类型
       可来自不同声明。验收：同包重名 const 在阶段 [4] 显式拒绝且不进入后续阶段，不借用跨包同名项。
+      **cloud-daily-20261228 完成**：`declare_const` 在同 package 已登记同名 const 时发 `E-0053`（note 指明
+      §5.4 唯一性）并立即返回，不 push 第二个 `ConstInfo`、不覆盖 `by_path`；`evaluate_consts` 跳过已拒绝项
+      不再 `expect` panic；新增 `sema::tests::duplicate_const_in_one_package_is_rejected_before_const_eval`
+      锁定只报 1 条 `E-0053`、`consts.len()==1`、第一声明值与类型保留、不同名与跨包同名正例不被误伤。
 - [x] F41 **`dyn` 上转（强制转换）在阶段 [4] 已接通**（F4 轮定位，F41/cron-47 修复）：
       `let s: dyn Shape = Sq{ side: 1.0 };` 报 `E-0110 绑定类型不匹配：声明 Shape，实际 Sq`（诊断还把类型打成 `Shape` 而不是 `dyn Shape`），
       而 §4.1 明写 `dyn Trait` 是胖指针、§4.14 给了对象安全判据（`E-0167`）—— 规范要的是"具体类型 → `dyn T`"的隐式上转，
@@ -2013,7 +2022,7 @@
       210→211，`codes.rs` 212 条（E 148 / W 22 / R 40 / N 2），`sum_verify_text` 的区长度非 12 倍数与 dirhash
       形态非法两类消息都改为 `error[E-0571]:`，对应两条 cli 锁点断言新码且仍不出现 `error[E-0560]`。
 
-- [ ] F69 **`.inf sum` 的运行时自校验没有落点：C 侧把 sum 区读进 meta 之后没人碰**（F16 轮量到，未改）：
+- [x] F69 **`.inf sum` 的运行时自校验没有落点：C 侧把 sum 区读进 meta 之后没人碰**（F16 轮量到，cloud-daily-20261228 修复）：
       `runtime/infy_rt.c` 的 `parse_meta_record`（:3034-3035）与 `infy_art_parse_trailer`（:2988）都取了
       `off_sum`/`len_sum`，`infy_art_read_file`（:3102-3111）也做了越界检查，但 `infy_runtime_start`（:3664-3680）
       只把 meta 交给 `infy_set_profile_from_meta`，**没有任何代码读 sum 区的 12 字节行**。§7.4 明写
@@ -2023,6 +2032,19 @@
       验收：C 侧有一条真读 sum 的入口（逐行取三个池串，与进程内记录的期望依赖集比对，不符 ⇒ §9.2 形态的
       拒绝 + 非 0 退出），并且 `test_rt.c` 有正例（一致）与反例（改一行 hash ⇒ 红）成对锁点；
       做完之前**不许**在任何文档里写"产物有运行时自校验"。
+      **cloud-daily-20261228 完成**：`runtime/infy_rt.h` 新增 `InfyExpectedSum` 与 `infy_sum_expect_register` /
+      `infy_sum_self_check` / `infy_art_sum_{count,row,compare}`；`runtime/infy_rt.c` 实现 sum 自校验——逐行取三个
+      池串（索引与范围校验）比对构建期登记的期望依赖集，校验 `len_sum % 12 == 0`、范围、条数与逐字段，任意不符
+      以 §9.2 形态打印 `error[E-0560]: 校验和不匹配` 并按 `exit::RUNTIME` 返回 **3**（不新增 R 码，偏差 **D-77**）；
+      `src/codegen.rs` 把 `MODULE.infy.lock` 的 `dirh` 行编成宿主镜像 C 代码中的期望表，在 `emit_driver` 与
+      `emit_test_driver` 开头注册并调用，`runtime_start` 兜底再查一次（memoized）；`src/cli.rs` 的 `lock_sum_rows`
+      让代码生成与阶段 [9] 共用同一份 lock 解析顺序。验收：`test_rt.c` sum 正例（两行解码/匹配/错 hash 拒绝）与
+      反例 mode 6/7/8（坏池索引、`SUM+4=13` 非 12 倍数、条数不符）全部证红，C harness **32482 assertions /
+      0 failures**、`gcc -std=c11 -O1 -Wall -Wextra` 零告警；`cargo test --offline --lib -j 1` 含新增
+      `codegen::tests::build_time_dirhash_rows_are_compiled_in_for_the_runtime_sum_self_check` 与
+      `cli::tests::runtime_sum_self_check_refuses_a_swapped_or_ragged_sum_section`；命令级探针
+      `scripts/f69-sum-selfcheck-probe.sh --apply` 实测 good rc=0、bad-swap rc=3 + `E-0560`、bad-ragged/bad-count
+      rc=3 且原因分别命中 ⇒ `SUMMARY fails=0`。
 
 - [ ] F70 **`std.chain.lock` 从 INFY 源码不可达 ⇒ `ResourceKeys` 永远是空集，F17 的第二半没有输入**（F17 轮实测）：
       `target/scratch/f17/probe`（`fn claim() { let g = std.chain.lock("db"); }`）走 `infy check` 得
@@ -2464,6 +2486,14 @@
   在本轮调研中**没能定位到一手页面**（swift-guppy 两处 404、仓库搜索零命中）⇒ 不作为任何一条 G 的立论依据。
 
 ## 2. 当前指针
+> **cloud-daily-20261228 轮（云主机）：F69、F73、F74 勾 `[x]`，下一任务 F70（仍被 std.* 调用接入挡着），其后 F72；阶段 G 未动**。
+> F69：`.inf sum` 运行时自校验（构建期 `dirh` 期望表编入宿主镜像、`infy_sum_self_check` 逐行比对、不符 `E-0560` + exit 3，偏差 D-77，`scripts/f69-sum-selfcheck-probe.sh`）；
+> F73：TypeAlias/Static 的 `dyn` 在 trait 注册后校验（`E-0131`/`E-0167`）；F74：同包重名 const 阶段 [4] `E-0053` 拒绝；
+> 编译器优化：常量折叠扩展到安全移位、一元 `!`/`-`、纯常量 `&&`/`||`、常量比较与 `as` 转换（越界/非纯常量仍走 checked 路径）；
+> Unix 适配：`scripts/f18-dump-compare.sh` 在 Linux/Darwin 链接加 `-lpthread -lm`；`runtime/test_rt.c` 用 `_POSIX_C_SOURCE`
+> 暴露 `nanosleep`、包装 `freopen`/`fread` 返回值，`gcc -Wall -Wextra` 零告警，C harness **32482 assertions / 0 failures**；
+> Linux 单测 **719 passed / 0 failed**（开工 714/0，+5）。
+>
 > **cloud-daily-20261227 轮（云主机）：F67、F68、F71 勾 `[x]`，下一任务 F69（F70 需先把 std.* 调用接进 codegen）；F72/F73/F74 仍未修**。
 > F67：§5.5 item 可见性在 Rust 前端按 8 类 item 落地（`sema.rs` 的 `visibility_allows` / `require_visible`）；
 > F68：§9.7 新增 `E-0571`「dirhash 形态不合法」（D-76），`scripts/check-doc-codes.py` 机检文档码号引用；

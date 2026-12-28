@@ -3412,6 +3412,164 @@ int infy_art_self(InfyMetaFixed* out_meta, uint8_t** blob, uint64_t* blob_len) {
     return 0;
 }
 
+/* ======================= `.inf sum` runtime self-check (F69, §5.8/§7.4) =======================
+ * The container's `.inf sum` section is a 12-byte-row table of three u32 pool indices
+ * (`package`, `version`, `dirhash`). Codegen embeds the build-time lock's `dirh` set as an
+ * `InfyExpectedSum` table in the image and registers it before calling `infy_sum_self_check()`.
+ * Comparing the live section against that in-process record is what makes swapping `.inf sum`
+ * (or shipping an artifact whose lock drifted at build time) visible at startup. */
+
+static int sum_pool_str(const InfyMetaFixed* m, const uint8_t* blob, uint64_t blob_len,
+                        uint32_t idx, InfyStr* out) {
+    if (!m || !blob || !out) return -1;
+    uint64_t n = m->len_strings / 8u;
+    if ((uint64_t)idx >= n) return -1;
+    uint64_t e = (uint64_t)m->off_strings + (uint64_t)idx * 8u;
+    if (e + 8u > blob_len) return -1;
+    uint32_t off = (uint32_t)infy_art_rd_u32(blob + e);
+    uint32_t len = (uint32_t)infy_art_rd_u32(blob + e + 4u);
+    if ((uint64_t)off + len > blob_len) return -1;
+    out->ptr = blob + off;
+    out->len = len;
+    return 0;
+}
+
+int infy_art_sum_count(const InfyMetaFixed* m, const uint8_t* blob, uint64_t blob_len,
+                       uint32_t* out_n) {
+    if (!m || !blob || !out_n) return -1;
+    if (m->len_sum % 12u != 0u) return -1;
+    if ((uint64_t)m->off_sum + m->len_sum > blob_len) return -1;
+    *out_n = m->len_sum / 12u;
+    return 0;
+}
+
+int infy_art_sum_row(const InfyMetaFixed* m, const uint8_t* blob, uint64_t blob_len, uint32_t i,
+                     InfyStr* package, InfyStr* version, InfyStr* dirhash) {
+    uint32_t n = 0;
+    if (infy_art_sum_count(m, blob, blob_len, &n) != 0 || i >= n) return -1;
+    const uint8_t* e = blob + (uint64_t)m->off_sum + (uint64_t)i * 12u;
+    uint32_t p = (uint32_t)infy_art_rd_u32(e);
+    uint32_t v = (uint32_t)infy_art_rd_u32(e + 4u);
+    uint32_t d = (uint32_t)infy_art_rd_u32(e + 8u);
+    InfyStr sp = { (const uint8_t*)"", 0 }, sv = { (const uint8_t*)"", 0 }, sd = { (const uint8_t*)"", 0 };
+    if (sum_pool_str(m, blob, blob_len, p, &sp) != 0) return -1;
+    if (sum_pool_str(m, blob, blob_len, v, &sv) != 0) return -1;
+    if (sum_pool_str(m, blob, blob_len, d, &sd) != 0) return -1;
+    if (package) *package = sp;
+    if (version) *version = sv;
+    if (dirhash) *dirhash = sd;
+    return 0;
+}
+
+static int sum_str_is(InfyStr s, const char* z) {
+    size_t n = z ? strlen(z) : 0u;
+    return s.len == n && (n == 0u || memcmp(s.ptr, z, n) == 0);
+}
+
+static void sum_why(char* why, uint64_t cap, const char* msg) {
+    if (why && cap) snprintf(why, (size_t)cap, "%s", msg ? msg : "");
+}
+
+int infy_art_sum_compare(const InfyMetaFixed* m, const uint8_t* blob, uint64_t blob_len,
+                         const InfyExpectedSum* expected, uint32_t n_expected,
+                         char* why, uint64_t why_cap) {
+    if (why && why_cap) why[0] = 0;
+    if (!m || !blob) { sum_why(why, why_cap, "`.inf sum` 缺少 meta 或 blob"); return -1; }
+    if (expected == 0 && n_expected != 0u) {
+        sum_why(why, why_cap, "内部错误：期望依赖集为空指针但条数非 0");
+        return -1;
+    }
+    if (m->len_sum % 12u != 0u) {
+        if (why && why_cap)
+            snprintf(why, (size_t)why_cap,
+                     "`.inf sum` 区长度 %u 不是 12 的整数倍（E-0571 形态不合法）", (unsigned)m->len_sum);
+        return -1;
+    }
+    uint32_t n = 0;
+    if (infy_art_sum_count(m, blob, blob_len, &n) != 0) {
+        sum_why(why, why_cap, "`.inf sum` 区段越出容器 blob（容器损坏）");
+        return -1;
+    }
+    if (n != n_expected) {
+        if (why && why_cap)
+            snprintf(why, (size_t)why_cap,
+                     "`.inf sum` 有 %u 行依赖，构建期记录的期望依赖集有 %u 行（条数不符）",
+                     (unsigned)n, (unsigned)n_expected);
+        return -1;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        InfyStr p = { (const uint8_t*)"", 0 }, v = { (const uint8_t*)"", 0 }, h = { (const uint8_t*)"", 0 };
+        if (infy_art_sum_row(m, blob, blob_len, i, &p, &v, &h) != 0) {
+            if (why && why_cap)
+                snprintf(why, (size_t)why_cap,
+                         "`.inf sum` 第 %u 行读不出三个池串（池索引或字符串越界）", (unsigned)i);
+            return -1;
+        }
+        const InfyExpectedSum* e = &expected[i];
+        if (sum_str_is(p, e->package) && sum_str_is(v, e->version) && sum_str_is(h, e->dirhash)) continue;
+        if (why && why_cap) {
+            const char* ep = e->package ? e->package : "";
+            const char* ev = e->version ? e->version : "";
+            const char* eh = e->dirhash ? e->dirhash : "";
+            snprintf(why, (size_t)why_cap,
+                     "`.inf sum` 第 %u 行与构建期记录的期望依赖集不符：产物 `%.*s@%.*s %.*s`，期望 `%.48s@%.48s %.48s`",
+                     (unsigned)i,
+                     (int)(p.len > 48 ? 48 : p.len), p.ptr ? (const char*)p.ptr : "",
+                     (int)(v.len > 48 ? 48 : v.len), v.ptr ? (const char*)v.ptr : "",
+                     (int)(h.len > 48 ? 48 : h.len), h.ptr ? (const char*)h.ptr : "",
+                     ep, ev, eh);
+        }
+        return -1;
+    }
+    return 0;
+}
+
+static int g_sum_registered = 0;
+static const InfyExpectedSum* g_sum_rows = 0;
+static uint32_t g_sum_n = 0;
+static int g_sum_state = 0;             /* 0 = not run, 1 = accepted, -1 = refused */
+
+void infy_sum_expect_register(const InfyExpectedSum* rows, uint32_t n) {
+    g_sum_rows = rows;
+    g_sum_n = n;
+    g_sum_registered = 1;
+    g_sum_state = 0;                     /* a later registration invalidates a previous verdict */
+}
+
+/* §9.2-shaped refusal: same geometry as `diag.rs` / `infy_report` (header, source gutter, caret,
+ * note/help rows). The code is §5.8 item 2's `E-0560`「校验和不匹配」: a mismatch in `.inf sum`
+ * is a checksum failure, not a fabricated runtime code. */
+static void sum_refuse_print(const char* detail) {
+    fprintf(stderr, "error[E-0560]: 校验和不匹配\n");
+    fprintf(stderr, "  ┌─ <.inf sum>:1:1\n");
+    fprintf(stderr, "  │\n");
+    fprintf(stderr, "1│ .inf sum\n");
+    fprintf(stderr, "  │ ^^^^^^^^ 产物依赖清单与构建期记录的期望依赖集不符\n");
+    fprintf(stderr, "  │\n");
+    fprintf(stderr, "  = note: %s\n",
+            detail && detail[0] ? detail : "`.inf sum` 与构建期记录的期望依赖集不符（§5.8 第 2 项）");
+    fprintf(stderr, "  = help: §5.8 第 2 项：用构建时同一份 MODULE.infy.lock 重新 `infy build`，不要绕过校验\n");
+    fflush(stderr);
+}
+
+int infy_sum_self_check(void) {
+    if (g_sum_state != 0) return g_sum_state > 0 ? 0 : -1;
+    InfyMetaFixed m;
+    uint8_t* blob = 0;
+    uint64_t blen = 0;
+    if (infy_art_self(&m, &blob, &blen) != 0) { g_sum_state = 1; return 0; }
+    if (!g_sum_registered) { g_sum_state = 1; return 0; }
+    char why[512];
+    why[0] = 0;
+    if (infy_art_sum_compare(&m, blob, blen, g_sum_rows, g_sum_n, why, sizeof why) != 0) {
+        sum_refuse_print(why);
+        g_sum_state = -1;
+        return -1;
+    }
+    g_sum_state = 1;
+    return 0;
+}
+
 /* ======================= std.fs / std.process (§10.3, §10.5) ======================= */
 
 static void io_err(InfyIoErr* err, InfyIoErrKind kind, const char* msg, uint32_t raw) {
@@ -3849,6 +4007,11 @@ int infy_runtime_start(uint32_t entry_chain, uint32_t entry_node) {
     uint8_t* blob = 0;
     uint64_t blen = 0;
     if (infy_art_self(&m, &blob, &blen) == 0) {
+        /* F69 defense in depth: generated `main` already calls `infy_sum_self_check()` before
+         * entering the runtime, but a hand-written or older driver that calls `infy_runtime_start`
+         * directly must still refuse a `.inf sum` that disagrees with the compiled-in lock rows.
+         * The check memoizes, so this is a cheap no-op after the prologue check passed. */
+        if (infy_sum_self_check() != 0) return 3;
         infy_set_profile_from_meta(&m);       /* overflow / radius / quota / stacks all come from meta */
         /* §11.3 step 3: the container states the snapshot layout its code was compiled against. A
          * disagreement refuses the run — §11.3 says refuse, never degrade. No table (count 0) is

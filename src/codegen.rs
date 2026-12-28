@@ -69,6 +69,16 @@ impl CgError {
     }
 }
 
+/// One build-time dependency record compiled into the image for the §5.8 runtime self-check.
+/// It mirrors `artifact::SumRec` / the lock's `dirh` lines, but codegen stays independent of the
+/// container writer: the runtime compares these strings against `.inf sum`'s three pool indices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpectedSum {
+    pub package: String,
+    pub version: String,
+    pub dirhash: String,
+}
+
 /// Codegen inputs: the artifact's target, and the path the emitted `#include` prints.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -83,6 +93,10 @@ pub struct Config {
     pub test_harness: bool,
     /// §13.4's `infy test --bench`: put `#[bench]` functions in the harness's run set as well.
     pub bench: bool,
+    /// §5.8/§7.4 (F69): the lock's `dirh` set in lock order, emitted as the runtime's expected
+    /// dependency table. Empty is a real value (a module with no dependencies): generated code
+    /// still registers an empty set so a container carrying unexpected rows is refused.
+    pub expected_sums: Vec<ExpectedSum>,
 }
 
 impl Default for Config {
@@ -95,6 +109,7 @@ impl Default for Config {
             module: String::new(),
             test_harness: false,
             bench: false,
+            expected_sums: Vec::new(),
         }
     }
 }
@@ -2024,6 +2039,7 @@ impl<'a> Cg<'a> {
         // §7.3: the report is a function of the declared set, not of the directory walk order.
         tests.sort_by(|a, b| a.package.cmp(&b.package).then_with(|| a.name.cmp(&b.name)));
         let mut s = String::from("\n/* ---- §5.9 test harness (`infy test`) ---- */\nint main(void) {\n");
+        self.emit_expected_sums(&mut s)?;
         let chains: Vec<&crate::hir::HirChain> = self
             .hir
             .items
@@ -2107,11 +2123,38 @@ impl<'a> Cg<'a> {
         Ok(())
     }
 
+    /// Emit the build-time dependency table and the `main`-prologue call that registers it before
+    /// `infy_sum_self_check()` (F69). The strings are C literals compiled into the host image, so
+    /// patching `.inf sum` alone cannot make the runtime accept a swapped row.
+    fn emit_expected_sums(&self, s: &mut String) -> Result<(), CgError> {
+        if self.cfg.expected_sums.is_empty() {
+            s.push_str("    infy_sum_expect_register(0, 0u);\n");
+        } else {
+            s.push_str("    static const InfyExpectedSum infy_sum_expected[] = {\n");
+            for e in &self.cfg.expected_sums {
+                s.push_str(&format!(
+                    "        {{ {}, {}, {} }},\n",
+                    c_str_literal(&e.package)?,
+                    c_str_literal(&e.version)?,
+                    c_str_literal(&e.dirhash)?
+                ));
+            }
+            s.push_str("    };\n");
+            s.push_str(&format!(
+                "    infy_sum_expect_register(infy_sum_expected, {}u);\n",
+                self.cfg.expected_sums.len()
+            ));
+        }
+        s.push_str("    if (infy_sum_self_check() != 0) return 3;\n");
+        Ok(())
+    }
+
     fn emit_driver(&mut self) -> Result<(), CgError> {
         if self.cfg.test_harness {
             return self.emit_test_driver();
         }
         let mut s = String::from("\n/* ---- entry (§7.4) ---- */\nint main(void) {\n");
+        self.emit_expected_sums(&mut s)?;
         let chains: Vec<&crate::hir::HirChain> = self
             .hir
             .items
@@ -2440,10 +2483,18 @@ impl<'a> Cg<'a> {
             }
             ExprKind::Try { expr } => self.try_expr(expr),
             ExprKind::Cast { expr, ty } => {
-                let v = self.expr(expr, None)?;
                 let t = crate::hir::hir_ty_from_ast(ty).ok_or_else(|| {
                     CgError::new("§4.4", "codegen: `as` 的目标类型无法映射到 C 表示")
                 })?;
+                // §4.4: numeric `as` is Rust-like bit truncation/reinterpretation and never panics,
+                // so a constant operand can be folded for every overflow profile. `bool as uN`
+                // folds to 0/1; `uN as bool` is not folded (sema decides whether it is legal).
+                if let Some(v) = self.fold_cast_literal(expr, &t) {
+                    if let Ok(text) = self.numeric_text(v, &t) {
+                        return Ok(Val::of(t, text));
+                    }
+                }
+                let v = self.expr(expr, None)?;
                 let mut deps = BTreeSet::new();
                 let ct = self.c_ty(&t, false, &mut deps)?;
                 Ok(Val::of(t, format!("(({ct})({}))", v.text)))
@@ -3333,6 +3384,13 @@ impl<'a> Cg<'a> {
     fn unary(&mut self, op: Punct, e: &Expr, want: Option<&Ty>) -> Result<Val, CgError> {
         match op {
             Punct::Bang => {
+                // Constant folding: `!true`, `!!false` and boolean-literal conjunction/disjunction
+                // are pure; emitting the constant keeps later C compilers from having to rediscover
+                // it and makes the folded text directly assertable in codegen tests. Anything with
+                // a call, identifier or non-bool operand still takes the normal path.
+                if let Some(b) = self.const_bool_const(e) {
+                    return Ok(Val::of(Ty::Bool, if b { "0u".to_string() } else { "1u".to_string() }));
+                }
                 let v = self.expr(e, Some(&Ty::Bool))?;
                 Ok(Val::of(Ty::Bool, format!("(!({}))", v.text)))
             }
@@ -3346,6 +3404,23 @@ impl<'a> Cg<'a> {
                         .checked_neg()
                         .ok_or_else(|| CgError::new("§2.8", "codegen: 整型字面量取负溢出"))?;
                     return Ok(Val::of(ty.clone(), self.numeric_text(v, &ty)?));
+                }
+                // Extend the same fold to any pure integer constant expression: `-(2 + 3)` is one
+                // literal `INT32_C(-5)`, not `-(INT32_C(5))`. Only fold when the negated value is
+                // representable in the operand type, so a would-be overflow keeps its existing
+                // checked/UB path rather than being silently wrapped.
+                let ty = want
+                    .filter(|t| Self::int_bounds(t).is_some())
+                    .cloned()
+                    .or_else(|| self.prog.ty(e.span).cloned().filter(|t| Self::int_bounds(t).is_some()));
+                if let Some(ty) = ty {
+                    if let Some((lo, hi)) = Self::int_bounds(&ty) {
+                        if let Some(v) = Self::const_int_value(e, &ty) {
+                            if let Some(nv) = v.checked_neg().filter(|x| *x >= lo && *x <= hi) {
+                                return Ok(Val::of(ty.clone(), self.numeric_text(nv, &ty)?));
+                            }
+                        }
+                    }
                 }
                 let v = self.expr(e, want)?;
                 match &v.ty {
@@ -3377,15 +3452,21 @@ impl<'a> Cg<'a> {
     }
 
     fn binary(&mut self, op: Punct, lhs: &Expr, rhs: &Expr, site: &Expr) -> Result<Val, CgError> {
-        if matches!(op, Punct::AmpAmp) {
+        if matches!(op, Punct::AmpAmp | Punct::PipePipe) {
+            // Fold only when *both* sides are pure boolean constants: `true && !false` becomes
+            // `1u`. Keeping the non-constant RHS in the emitted C (even for an absorbing `false`)
+            // means codegen still has to lower it, so a dead branch cannot hide an unsupported
+            // construct from `infy build`.
+            let la = self.const_bool_const(lhs);
+            let rb = self.const_bool_const(rhs);
+            if let (Some(a), Some(b)) = (la, rb) {
+                let v = if op == Punct::AmpAmp { a && b } else { a || b };
+                return Ok(Val::of(Ty::Bool, if v { "1u".to_string() } else { "0u".to_string() }));
+            }
             let a = self.expr(lhs, Some(&Ty::Bool))?;
             let b = self.expr(rhs, Some(&Ty::Bool))?;
-            return Ok(Val::of(Ty::Bool, format!("(({}) && ({}))", a.text, b.text)));
-        }
-        if matches!(op, Punct::PipePipe) {
-            let a = self.expr(lhs, Some(&Ty::Bool))?;
-            let b = self.expr(rhs, Some(&Ty::Bool))?;
-            return Ok(Val::of(Ty::Bool, format!("(({}) || ({}))", a.text, b.text)));
+            let o = if op == Punct::AmpAmp { "&&" } else { "||" };
+            return Ok(Val::of(Ty::Bool, format!("(({}) {} ({}))", a.text, o, b.text)));
         }
         let (lt, rt) = self.binary_operand_types(lhs, rhs, site)?;
         // Constant fold literal integer operands (F68 follow-up optimization): a checked helper
@@ -3525,6 +3606,124 @@ impl<'a> Cg<'a> {
         (v >= lo && v <= hi).then_some(v)
     }
 
+    /// Pure boolean constants: `true`/`false`, `!`, `&&`, `||` and integer comparisons whose both
+    /// operands are foldable constant integer expressions. Only literals/constant arithmetic are
+    /// accepted (no call, identifier or short-circuit side effect), so folding cannot hide codegen
+    /// work: a non-constant operand makes the whole expression fall through to the normal path.
+    fn const_bool_const(&mut self, e: &Expr) -> Option<bool> {
+        match &e.kind {
+            ExprKind::Lit(Lit::Bool(b)) => Some(*b),
+            ExprKind::Unary { op: Punct::Bang, expr } => self.const_bool_const(expr).map(|b| !b),
+            ExprKind::Binary { op: Punct::AmpAmp, lhs, rhs } => {
+                Some(self.const_bool_const(lhs)? && self.const_bool_const(rhs)?)
+            }
+            ExprKind::Binary { op: Punct::PipePipe, lhs, rhs } => {
+                Some(self.const_bool_const(lhs)? || self.const_bool_const(rhs)?)
+            }
+            ExprKind::Binary { op, lhs, rhs }
+                if matches!(op, Punct::EqEq | Punct::BangEq | Punct::Lt | Punct::LtEq | Punct::Gt | Punct::GtEq) =>
+            {
+                let lty = self.const_int_ty(lhs)?;
+                let rty = self.const_int_ty(rhs)?;
+                if lty != rty {
+                    return None;
+                }
+                let a = Self::const_int_value(lhs, &lty)?;
+                let b = Self::const_int_value(rhs, &lty)?;
+                Some(match op {
+                    Punct::EqEq => a == b,
+                    Punct::BangEq => a != b,
+                    Punct::Lt => a < b,
+                    Punct::LtEq => a <= b,
+                    Punct::Gt => a > b,
+                    Punct::GtEq => a >= b,
+                    _ => return None,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The integer type of a constant operand for comparison folding: the stage-[4] recorded
+    /// type when it is an indexable integer, else `i32` for an unsuffixed literal. 128-bit and
+    /// non-integers return `None` (no C literal helper, so leave them to normal codegen).
+    fn const_int_ty(&mut self, e: &Expr) -> Option<Ty> {
+        let ty = self
+            .prog
+            .ty(e.span)
+            .cloned()
+            .filter(|t| Self::int_bounds(t).is_some())
+            .or_else(|| {
+                matches!(e.kind, ExprKind::Lit(Lit::Int(_))).then(|| self.int_lit_type(e, None)).filter(|t| Self::int_bounds(t).is_some())
+            })?;
+        Some(ty)
+    }
+
+    /// §4.4 `as` bit semantics for a constant source: narrow by the destination width mask, then
+    /// sign-extend when the destination is signed. `bool as uN` is 0/1. `None` for non-integer /
+    /// non-bool destinations (including 128-bit types that `numeric_text` refuses to write).
+    fn fold_cast_literal(&mut self, expr: &Expr, dst: &Ty) -> Option<i128> {
+        let p = match dst {
+            Ty::Prim(p) if p.is_integer() && !matches!(p, Prim::U128 | Prim::I128) => *p,
+            _ => return None,
+        };
+        let (width, signed) = Self::int_width_of(p)?;
+        if let ExprKind::Lit(Lit::Bool(b)) = &expr.kind {
+            return Some(if *b { 1 } else { 0 });
+        }
+        let src_ty = match &expr.kind {
+            ExprKind::Lit(Lit::Int(_)) => self.int_lit_type(expr, None),
+            _ => self.prog.ty(expr.span).cloned()?,
+        };
+        let src_p = match &src_ty {
+            Ty::Prim(q) if q.is_integer() && !matches!(q, Prim::U128 | Prim::I128) => *q,
+            Ty::IntLit => Prim::I32,
+            _ => return None,
+        };
+        let src_w = Self::int_width_of(src_p)?;
+        let v = Self::const_int_value(expr, &Ty::Prim(src_p))?;
+        // First normalize to the source's own bit pattern (a folded subexpression always already
+        // fits, but signed sources need their two's-complement width before truncation).
+        let src_bits = Self::truncate_bits(v, src_w.0);
+        let dst_bits = Self::truncate_bits(src_bits, width);
+        let _ = (signed, src_p);
+        Some(Self::sign_extend(dst_bits, width, signed))
+    }
+
+    /// `(width, is_signed)` for the integer primitives that have C literals in `numeric_text`.
+    fn int_width_of(p: Prim) -> Option<(u32, bool)> {
+        Some(match p {
+            Prim::U8 => (8, false),
+            Prim::U16 => (16, false),
+            Prim::U32 => (32, false),
+            Prim::U64 | Prim::Usize => (64, false),
+            Prim::I8 => (8, true),
+            Prim::I16 => (16, true),
+            Prim::I32 => (32, true),
+            Prim::I64 | Prim::Isize => (64, true),
+            _ => return None,
+        })
+    }
+
+    /// Low `width` bits of `v` as a non-negative `i128` (`width` is 8/16/32/64).
+    fn truncate_bits(v: i128, width: u32) -> i128 {
+        let mask: u128 = if width >= 64 { u64::MAX as u128 } else { (1u128 << width) - 1 };
+        ((v as u128) & mask) as i128
+    }
+
+    /// Reinterpret the low `width` bits as signed when `signed`, otherwise keep them unsigned.
+    fn sign_extend(bits: i128, width: u32, signed: bool) -> i128 {
+        if !signed || width >= 128 {
+            return bits;
+        }
+        let sign_bit = 1i128 << (width - 1);
+        if bits & sign_bit != 0 {
+            bits - (1i128 << width)
+        } else {
+            bits
+        }
+    }
+
     /// Fold `lit op lit` under §4.4's checked-integer semantics. Returns `None` whenever folding
     /// would erase an observable failure (overflow, divide/remainder by zero, signed `MIN / -1`),
     /// when the operator is not a pure integer operation, or when either side is not a literal.
@@ -3563,8 +3762,30 @@ impl<'a> Cg<'a> {
                 };
                 arith(Some(v))
             }
-            // `Shl`/`Shr` need width/signedness helpers with panic on bad shift amounts; leave
-            // those to the runtime helper so the diagnostic path stays identical.
+            // §4.12: an in-range constant shift is pure and fits the width. Out-of-range counts
+            // (`b >= width` or negative) deliberately stay as the runtime helper call so R-0007
+            // and its source location remain observable; signed right shift is arithmetic and
+            // matches the runtime's sign-extending helper for negative operands.
+            Punct::Shl | Punct::Shr => {
+                let (width, is_signed) = Self::int_width_of(p)?;
+                if b < 0 || b >= width as i128 {
+                    return None;
+                }
+                let n = b as u32;
+                let mask: u128 = if width >= 64 { u64::MAX as u128 } else { (1u128 << width) - 1 };
+                let raw = (a as u128) & mask;
+                let out = match op {
+                    Punct::Shl => ((raw << n) & mask) as i128,
+                    _ if is_signed => a >> n,
+                    _ => (raw >> n) as i128,
+                };
+                let v = if op == Punct::Shl {
+                    Self::sign_extend(out, width, is_signed)
+                } else {
+                    out
+                };
+                arith(Some(v))
+            }
             _ => None,
         }
     }
@@ -4689,8 +4910,11 @@ mod tests {
         assert!(mn.contains("infy_div_i32"), "MIN / -1 stays checked:\n{mn}");
         let uf = emit_of("fn f() -> u8 { 10u8 - 20u8 }");
         assert!(uf.contains("infy_sub_u8"), "underflow stays checked:\n{uf}");
-        let sh = emit_of("fn f() -> u32 { 1u32 << 3 }");
-        assert!(sh.contains("infy_shl_u32"), "shifts stay on their helper:\n{sh}");
+        // An out-of-range shift amount has an observable R-0007 failure mode, so it must stay on
+        // the helper (unlike `1u32 << 3`, which is folded as a pure constant since the shift
+        // folding extension).
+        let sh = emit_of("fn f() -> u32 { 1u32 << 32 }");
+        assert!(sh.contains("infy_shl_u32"), "out-of-range shifts stay on their helper:\n{sh}");
     }
 
     // ------------------------------------------------------------ §4.1 representations
@@ -5214,6 +5438,70 @@ mod tests {
         let e = harness_try("#[bench]\nfn bench_one(n: u32) { }\n", true).unwrap_err().join("\n");
         assert!(e.contains("§5.9") && e.contains("bench_one"), "{e}");
         assert!(e.contains("std.test"), "the refusal names the missing §10 entry (F21): {e}");
+    }
+
+    /// F69 (§5.8/§7.4): the lock's `dirh` rows become an `InfyExpectedSum` table compiled into
+    /// the host image, and `main` registers it before calling the runtime self-check. An empty
+    /// lock still registers an empty set (so a container carrying unexpected rows is refused);
+    /// a module with one dependency carries the literal strings and the real count.
+    #[test]
+    fn build_time_dirhash_rows_are_compiled_in_for_the_runtime_sum_self_check() {
+        let cfg = Config {
+            expected_sums: vec![ExpectedSum {
+                package: "dep/core".to_string(),
+                version: "1.2.3".to_string(),
+                dirhash: "h1:AAAA".to_string(),
+            }],
+            ..Config::default()
+        };
+        let t = emit_with("fn main() { }", cfg).expect("main with an expected-deps table must emit");
+        assert!(t.contains("static const InfyExpectedSum infy_sum_expected[] = {"), "{t}");
+        assert!(t.contains("{ \"dep/core\", \"1.2.3\", \"h1:AAAA\" },"), "{t}");
+        assert!(t.contains("infy_sum_expect_register(infy_sum_expected, 1u);"), "{t}");
+        let main_at = t.rfind("int main(void) {").expect("main is emitted");
+        assert!(t[main_at..].contains("if (infy_sum_self_check() != 0) return 3;"), "{t}");
+        let empty = emit_with("fn main() { }", Config::default()).expect("empty lock emits");
+        assert!(empty.contains("infy_sum_expect_register(0, 0u);"), "{empty}");
+        assert!(!empty.contains("infy_sum_expected[]"), "{empty}");
+        assert!(empty.contains("if (infy_sum_self_check() != 0) return 3;"), "{empty}");
+    }
+
+    /// Compiler optimization (F69 follow-up): constant folding also covers in-range integer
+    /// shifts, pure boolean `!`/`&&`/`||`, negated constant integer expressions, and §4.4 bit-level
+    /// `as` casts. Failing shift counts and non-constant casts keep their checked helper / C cast.
+    #[test]
+    fn constant_folding_covers_shifts_unary_bool_and_as_casts() {
+        let shl = emit_of("fn f() -> u32 { 1u32 << 3 }");
+        assert!(shl.contains("UINT32_C(8)"), "{shl}");
+        assert!(!shl.contains("infy_shl_u32"), "safe constant shift must fold: {shl}");
+        let shr = emit_of("fn f() -> u32 { 16u32 >> 2 }");
+        assert!(shr.contains("UINT32_C(4)"), "{shr}");
+        let ashr = emit_of("fn f() -> i32 { -7i32 >> 1 }");
+        assert!(ashr.contains("INT32_C(-4)"), "signed right shift is arithmetic: {ashr}");
+        assert!(!ashr.contains("infy_shr_i32"), "{ashr}");
+        let over = emit_of("fn f() -> u32 { 1u32 << 32 }");
+        assert!(over.contains("infy_shl_u32"), "out-of-range shift keeps R-0007 helper: {over}");
+        let neg = emit_of("fn f() -> i32 { -(2i32 + 3i32) }");
+        assert!(neg.contains("INT32_C(-5)"), "{neg}");
+        let not = emit_of("fn f() -> bool { !true }");
+        assert!(not.contains("0u"), "{not}");
+        let logic = emit_of("fn f() -> bool { !false && !false }");
+        assert!(logic.contains("1u"), "{logic}");
+        assert!(!logic.contains("&&"), "both sides constant must fold: {logic}");
+        let cmp = emit_of("fn f() -> bool { 1i32 < 2i32 && true }");
+        assert!(cmp.contains("1u") && !cmp.contains("&&"), "constant comparison folds: {cmp}");
+        let cmp2 = emit_of("fn f() -> bool { 1u32 == 2u32 || false }");
+        assert!(cmp2.contains("0u") && !cmp2.contains("||"), "constant comparison folds: {cmp2}");
+        let cmp3 = emit_of("fn f(x: i32) -> bool { x < 2i32 && true }");
+        assert!(cmp3.contains("&&"), "non-constant comparison must not fold: {cmp3}");
+        let nc = emit_of("fn f(x: u32) -> u8 { x as u8 }");
+        assert!(nc.contains("(uint8_t)("), "non-constant cast stays a C cast: {nc}");
+        let c1 = emit_of("fn f() -> u8 { 300u32 as u8 }");
+        assert!(c1.contains("UINT8_C(44)"), "truncating cast folds by bit mask: {c1}");
+        let c2 = emit_of("fn f() -> i8 { 255u8 as i8 }");
+        assert!(c2.contains("INT8_C(-1)"), "reinterpretation sign-extends: {c2}");
+        let c3 = emit_of("fn f() -> u32 { (-1i32) as u32 }");
+        assert!(c3.contains("UINT32_C(4294967295)"), "{c3}");
     }
 
     // ------------------------------------------------------------ §7.3 byte stability

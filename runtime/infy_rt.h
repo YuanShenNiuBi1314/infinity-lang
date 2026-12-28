@@ -360,6 +360,30 @@ int infy_art_lock_key_index(const InfyMetaFixed* m, const uint8_t* blob, uint64_
 /* Dump .inf meta as text — the same rendering `infy artifact info` prints. */
 void infy_art_dump_meta(const InfyMetaFixed* m, const uint8_t* blob, uint64_t blob_len, FILE* out);
 
+/* ---------- §5.8/§7.4 `.inf sum` runtime self-check (F69) ----------
+ * `.inf sum` is a flat table of 12-byte rows: `(package_pool, version_pool, dirhash_pool)` u32
+ * pool indices. Codegen compiles the build-time lock's `dirh` set into the image as an
+ * `InfyExpectedSum` table and calls `infy_sum_expect_register` before `infy_sum_self_check()`.
+ * A swapped/malformed container section is refused with a §9.2-shaped `error[E-0560]` diagnostic
+ * and a non-zero return for the generated `main` (exit 3, §13.4). */
+typedef struct { const char* package; const char* version; const char* dirhash; } InfyExpectedSum;
+void infy_sum_expect_register(const InfyExpectedSum* rows, uint32_t n);
+/* 0 = the running image is not an artifact, no expected set was registered, or every row matches;
+ * -1 = refused (diagnostic already printed on stderr). Memoized for the process lifetime. */
+int  infy_sum_self_check(void);
+/* Row-level readers: `count` refuses a ragged region (`len_sum % 12 != 0`) or one escaping the
+ * blob; `row` validates the three pool indices and the string bytes they name. */
+int  infy_art_sum_count(const InfyMetaFixed* m, const uint8_t* blob, uint64_t blob_len,
+                        uint32_t* out_n);
+int  infy_art_sum_row(const InfyMetaFixed* m, const uint8_t* blob, uint64_t blob_len, uint32_t i,
+                      InfyStr* package, InfyStr* version, InfyStr* dirhash);
+/* Pure comparison: every `.inf sum` row is read back through the three pool strings and compared
+ * with `expected[i]` (same order as the lock written at build time). Returns 0 on a full match,
+ * -1 otherwise, with a human-readable reason in `why` when supplied. */
+int  infy_art_sum_compare(const InfyMetaFixed* m, const uint8_t* blob, uint64_t blob_len,
+                          const InfyExpectedSum* expected, uint32_t n_expected,
+                          char* why, uint64_t why_cap);
+
 /* ---------- IFBC virtual machine (§7.8, appendix D) ---------- */
 typedef enum {
     DY_NONE = 0, DY_INT, DY_FLOAT, DY_STR, DY_BYTES, DY_LIST, DY_TUPLE, DY_DICT, DY_BOOL,

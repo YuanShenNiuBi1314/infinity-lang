@@ -58,8 +58,17 @@ note() { # note <PASS|FAIL> <名字> <细节>
 rm -rf "$S"
 mkdir -p "$S"
 
+# Unix/Linux adaptation: the runtime uses pthreads and libm (`fmod`/`fmodf`), and GNU ld only
+# auto-links them on some toolchains; on non-Windows hosts pass them explicitly. Windows tests run
+# this script too, so keep the Windows link line unchanged (mingw has no `-lpthread`).
+LINK_EXTRA=""
+case "$(uname -s 2>/dev/null)" in
+  Linux*|Darwin*) LINK_EXTRA="-lpthread -lm" ;;
+esac
+
+# shellcheck disable=SC2086
 gcc -std=c11 -O1 -Wall -Wextra "$REPO/runtime/infy_rt.c" "$REPO/runtime/art_dump_main.c" \
-    -o "$S/art_dump.exe" 2>"$S/gcc-art_dump.log"
+    -o "$S/art_dump.exe" $LINK_EXTRA 2>"$S/gcc-art_dump.log"
 if [ $? -ne 0 ] || [ -s "$S/gcc-art_dump.log" ]; then
   note FAIL compile-art_dump "退码 $?，stderr $(wc -c < "$S/gcc-art_dump.log") 字节（基线是 0 告警）"
   cat "$S/gcc-art_dump.log"
@@ -67,8 +76,9 @@ else
   note PASS compile-art_dump "0 告警"
 fi
 
+# shellcheck disable=SC2086
 gcc -std=c11 -O1 -Wall -Wextra "$REPO/runtime/infy_rt.c" "$REPO/runtime/test_rt.c" \
-    -o "$S/rt_tests.exe" 2>"$S/gcc-rt.log"
+    -o "$S/rt_tests.exe" $LINK_EXTRA 2>"$S/gcc-rt.log"
 if [ $? -ne 0 ] || [ -s "$S/gcc-rt.log" ]; then
   note FAIL compile-rt "退码 $?，stderr $(wc -c < "$S/gcc-rt.log") 字节"
   cat "$S/gcc-rt.log"

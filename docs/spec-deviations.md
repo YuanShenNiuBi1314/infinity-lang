@@ -2103,3 +2103,14 @@ clause 为 §3.12、group 为 `G_PAT`；规范原有 210 码，扩展后 211 码
 * **(b) 退出码。** 形态不合法与校验和不匹配同属 §13.4 的 7 档，不新增退出码。
 * **(c) 引用回核。** 新增 `scripts/check-doc-codes.py` 把规范表行、`docs/BACKLOG.md` §1 与 `docs/RUNLOG.md` 中的每个码号回核到 `src/codes.rs`；唯一白名单是历史假账 `E-0580`/`E-0583`，它们必须保留为“不存在”的可见记录。
 * **(d) 证据。** 修改 `cli::tests::an_undecidable_dirhash_is_refused_without_being_called_e_0560` 与 `a_ragged_sum_region_is_refused_as_container_damage`，断言 `error[E-0571]:` 且仍不含 `error[E-0560]`；`codes::tests::table_is_complete` 锁定 212 条（E 148 / W 22 / R 40 / N 2）与 `E-0571` 元数据；`python3 scripts/check-doc-codes.py` 输出 `PASS codes=212 ... problems=0`。
+
+
+## D-77 F69 `.inf sum` 运行时自校验复用 `E-0560`，不新增 R 码
+
+§7.4 的 `.inf sum` 段是"运行时自校验用"，§5.8 第 2 项只说非空集必须与 lock 比对、不符要拒绝，但没有为“运行时自校验不符”另设码号。F69 在 C 运行时逐行取池串与构建期期望表比对：
+
+* **(a) 码号与形态。** 不新增 R 码；自校验失败按 §9.2 形态打印 `error[E-0560]: 校验和不匹配`，note 指明期望依赖集不符或 sum 区形态损坏（例如区长度不是 12 的倍数、条数不符、池索引越界），并以 `exit::RUNTIME` 返回 3。区长度非 12 倍数同样提示与 `E-0571` 相关的容器损坏，但运行时入口不引入新码。
+* **(b) 期望集来源。** 构建期从 `MODULE.infy.lock` 的 `dirh` 行收集 `(package, version, dirhash)`，按与阶段 [9] 相同的 `lock_sum_rows` 顺序编入宿主镜像 C 代码并调用 `infy_sum_expect_register`；`emit_driver` 与 `emit_test_driver` 都在程序入口注册并调用 `infy_sum_self_check()`，`infy_runtime_start` 在非 artifact 路径再兜底一次（memoized，避免重复输出）。
+* **(c) 证据。** `cargo test --offline --lib -j 1` **719 passed / 0 failed**（含 F69 的 `codegen`/`cli` 锁点）；C harness `gcc -std=c11 -O1 -Wall -Wextra runtime/infy_rt.c runtime/test_rt.c -o target/scratch/rt_tests -lpthread -lm` 零告警且 **32482 assertions / 0 failures**；`scripts/f69-sum-selfcheck-probe.sh --apply` 实测 good rc=0、bad-swap rc=3 + `E-0560`、bad-ragged/bad-count rc=3 ⇒ `SUMMARY fails=0`。
+* **(d) 边界。** 未新增热更新/重签机制；仅校验产物内 sum 与构建期 lock 的一致性与形态，不声称已实现 sumdb 联网核验（`E-0561`/`E-0562` 仍未发射）。
+

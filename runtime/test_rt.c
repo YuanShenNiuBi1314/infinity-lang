@@ -13,6 +13,11 @@
  * Run with `--dump-seed <hex>` to print the rng stream / shuffle permutation for the
  * cross-process reproducibility check (see build_tests.ps1).
  */
+/* Unix/Linux: with strict `-std=c11` glibc hides POSIX declarations such as `nanosleep`, which
+ * makes the harness fail to build with `-Wall -Wextra`; opt into POSIX.1-2008 on non-Windows. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "infy_rt.h"
 #include "infy_rt_internal.h"
 
@@ -32,6 +37,14 @@
 
 static int g_checks = 0;
 static int g_failures = 0;
+
+/* glibc marks freopen `warn_unused_result`; the harness intentionally ignores the result (the log
+ * files always open on the tested paths), so this wrapper documents that choice and keeps the
+ * Unix `-Wall -Wextra` build at zero warnings like the Windows one. */
+static void redirect_stderr(const char* path, const char* mode) {
+    FILE* r = freopen(path, mode, stderr);
+    (void)r;
+}
 
 #define CK(cond) do {                                                              \
         g_checks++;                                                                \
@@ -1418,17 +1431,20 @@ static void build_artifact(const char* path, int mode) {
     uint32_t exe_len = (uint32_t)strlen(image);
 
     /* blob layout: meta(208) | strings pair table | export | resource keys | EnvOffsets |
-     * rodata bytes. F17 made the last two derived regions real here: the reader finds
-     * `ResourceKeys` at `export.off + export.len` and `EnvOffsets` right after it, so an
-     * empty-but-declared export region would drop both inside the pair table. */
+     * sum rows (F69: two 12-byte rows) | string bytes / rodata. F17 made the first two derived
+     * regions real here: the reader finds `ResourceKeys` at `export.off + export.len` and
+     * `EnvOffsets` right after it, so an empty-but-declared export region would drop both inside
+     * the pair table. */
     uint32_t meta_len = INFY_META_FIXED_BYTES;
-    uint32_t pair_count = 18;                  /* 5 meta strings + entry + reskey + 11 env names */
+    uint32_t pair_count = 24;                  /* 5 meta + entry + reskey + 11 env + 6 sum strings */
     uint32_t pairs_len = pair_count * 8u;
     uint32_t export_at = meta_len + pairs_len;
     uint32_t reskey_at = export_at + 8u;
     uint32_t env_at = reskey_at + 4u;
     uint32_t env_len = INFY_ENV_COUNT_BYTES + 11u * INFY_ENV_REC_BYTES;
-    uint32_t rodata_off = env_at + env_len;
+    uint32_t sum_at = env_at + env_len;
+    uint32_t sum_len = 2u * 12u;               /* §7.4: each row is three u32 pool indices */
+    uint32_t rodata_off = sum_at + sum_len;
     uint32_t rodata_cap = 512;
     uint32_t blob_len = rodata_off + rodata_cap;
     uint8_t* blob = (uint8_t*)calloc(blob_len, 1);
@@ -1460,8 +1476,8 @@ static void build_artifact(const char* path, int mode) {
     infy_art_wr_u32(blob + INFY_META_OFF_STRINGS + 4, pairs_len);
     infy_art_wr_u32(blob + INFY_META_OFF_IFBC, export_at);
     infy_art_wr_u32(blob + INFY_META_OFF_IFBC + 4, 0);
-    infy_art_wr_u32(blob + INFY_META_OFF_SUM, export_at);
-    infy_art_wr_u32(blob + INFY_META_OFF_SUM + 4, 0);
+    infy_art_wr_u32(blob + INFY_META_OFF_SUM, sum_at);
+    infy_art_wr_u32(blob + INFY_META_OFF_SUM + 4, sum_len);
     infy_art_wr_u32(blob + INFY_META_OFF_EXPORT, export_at);
     infy_art_wr_u32(blob + INFY_META_OFF_EXPORT + 4, 8);          /* one real (kind, name) record */
 
@@ -1505,6 +1521,18 @@ static void build_artifact(const char* path, int mode) {
         env_idx[i] = npairs;
         put_str(blob, &pool_at, &pool_len, &npairs, env_names[i]);
     }
+    /* F69: two `.inf sum` rows with their package/version/dirhash strings in the same pool. */
+    static const char* sum_s[2][3] = {
+        { "dep/core", "1.2.3", "h1:AAAA" },
+        { "github.com/user/units", "0.2.1", "h1:BBBB" }
+    };
+    uint32_t sum_idx[2][3];
+    for (int i = 0; i < 2; i++) {
+        for (int j = 0; j < 3; j++) {
+            sum_idx[i][j] = npairs;
+            put_str(blob, &pool_at, &pool_len, &npairs, sum_s[i][j]);
+        }
+    }
     CK(npairs == pair_count);
 
     infy_art_wr_u32(blob + export_at, 0);                  /* entry kind: entry_chain */
@@ -1517,6 +1545,12 @@ static void build_artifact(const char* path, int mode) {
         infy_art_wr_u32(r + 4,  (uint32_t)env_off[i]);
         infy_art_wr_u32(r + 8,  (uint32_t)env_size[i]);
         infy_art_wr_u32(r + 12, env_tag[i]);
+    }
+    for (int i = 0; i < 2; i++) {
+        uint8_t* row = blob + sum_at + (uint32_t)i * 12u;
+        infy_art_wr_u32(row, sum_idx[i][0]);
+        infy_art_wr_u32(row + 4, sum_idx[i][1]);
+        infy_art_wr_u32(row + 8, sum_idx[i][2]);
     }
     for (int i = 0; i < 32; i++) blob[INFY_META_OFF_BUILDID32 + i] = (uint8_t)(0x11 * (i % 8) + i);
 
@@ -1533,8 +1567,8 @@ static void build_artifact(const char* path, int mode) {
     infy_art_wr_u32(trailer + 28, meta_len);
     infy_art_wr_u32(trailer + 32, meta_len);     /* ifbc (empty) */
     infy_art_wr_u32(trailer + 36, 0);
-    infy_art_wr_u32(trailer + 40, meta_len);     /* sum (empty) */
-    infy_art_wr_u32(trailer + 44, 0);
+    infy_art_wr_u32(trailer + 40, sum_at);       /* sum rows (F69) */
+    infy_art_wr_u32(trailer + 44, sum_len);
     infy_art_wr_u32(trailer + 48, rodata_off);   /* rodata */
     infy_art_wr_u32(trailer + 52, pool_len - rodata_off);
     infy_art_wr_u32(trailer + 60, *(uint32_t*)(blob + INFY_META_OFF_BUILDID32));
@@ -1545,6 +1579,9 @@ static void build_artifact(const char* path, int mode) {
     if (mode == 3) infy_art_wr_u32(blob + env_at, 9999u);   /* a count that cannot fit the blob */
     if (mode == 4) infy_art_wr_u32(blob + INFY_META_OFF_EVENTS + 4, blob_len + 1); /* F71: events escapes */
     if (mode == 5) infy_art_wr_u32(blob + INFY_META_OFF_RODATA + 4, blob_len + 1); /* F71: rodata escapes */
+    if (mode == 6) infy_art_wr_u32(blob + sum_at + 8, sum_idx[0][0]);   /* F69: swapped dirhash */
+    if (mode == 7) infy_art_wr_u32(blob + INFY_META_OFF_SUM + 4, 13u);  /* F69: ragged len */
+    if (mode == 8) infy_art_wr_u32(blob + sum_at + 12, 0xFFFFu);        /* F69: bad pool index */
     fwrite(blob, 1, blob_len, f);
     if (break_crc) trailer[56] ^= 0xFF;          /* a single flipped bit must be rejected */
     fwrite(trailer, 1, 64, f);
@@ -1626,6 +1663,41 @@ static void test_artifact(void) {
         CK_EQ(infy_art_lock_key_index(&m, blob, blen, "db:other"), -1);
     }
 
+    /* F69: `.inf sum` is read back row by row through the three pool strings and compared with
+     * the in-process expected dependency set. Positive: exact build-time rows match. */
+    {
+        static const InfyExpectedSum good[2] = {
+            { "dep/core", "1.2.3", "h1:AAAA" },
+            { "github.com/user/units", "0.2.1", "h1:BBBB" }
+        };
+        uint32_t sn = 0;
+        CK_EQ(infy_art_sum_count(&m, blob, blen, &sn), 0);
+        CK_EQ(sn, 2u);
+        InfyStr p0 = { (const uint8_t*)"", 0 }, v0 = { (const uint8_t*)"", 0 }, h0 = { (const uint8_t*)"", 0 };
+        CK_EQ(infy_art_sum_row(&m, blob, blen, 0, &p0, &v0, &h0), 0);
+        CK(p0.len == 8u && memcmp(p0.ptr, "dep/core", 8) == 0);
+        CK(v0.len == 5u && memcmp(v0.ptr, "1.2.3", 5) == 0);
+        CK(h0.len == 7u && memcmp(h0.ptr, "h1:AAAA", 7) == 0);
+        CK_EQ(infy_art_sum_row(&m, blob, blen, 1, &p0, &v0, &h0), 0);
+        CK(p0.len == 21u && memcmp(p0.ptr, "github.com/user/units", 21) == 0);
+        CK(h0.len == 7u && memcmp(h0.ptr, "h1:BBBB", 7) == 0);
+        CK_EQ(infy_art_sum_row(&m, blob, blen, 2, &p0, &v0, &h0), -1);
+        char why[256];
+        CK_EQ(infy_art_sum_compare(&m, blob, blen, good, 2u, why, sizeof why), 0);
+        CK_EQ(why[0], 0);
+        /* Negative 1: one changed dirhash in the expected set (equivalently a swapped row). */
+        InfyExpectedSum swapped[2] = { good[0], good[1] };
+        swapped[1].dirhash = "h1:ZZZZ";
+        CK_EQ(infy_art_sum_compare(&m, blob, blen, swapped, 2u, why, sizeof why), -1);
+        CK(strstr(why, "不符") != 0);
+        CK(strstr(why, "h1:ZZZZ") != 0);
+        /* Negative 2: row-count mismatch in either direction. */
+        CK_EQ(infy_art_sum_compare(&m, blob, blen, good, 1u, why, sizeof why), -1);
+        CK(strstr(why, "2 行") != 0 && strstr(why, "1 行") != 0);
+        CK_EQ(infy_art_sum_compare(&m, blob, blen, 0, 0u, why, sizeof why), -1);
+        CK(strstr(why, "条数不符") != 0);
+    }
+
     free(blob);
 
     /* a row count that cannot fit the blob rejects the container — it is never read as a shorter
@@ -1649,6 +1721,36 @@ static void test_artifact(void) {
         CK_EQ(l8, 0u);
     }
 
+    /* F69: a tampered `.inf sum` (swapped dirhash row, ragged length, bad pool index) must be
+     * refused by the comparison even though the container itself still reads back. */
+    {
+        static const InfyExpectedSum good[2] = {
+            { "dep/core", "1.2.3", "h1:AAAA" },
+            { "github.com/user/units", "0.2.1", "h1:BBBB" }
+        };
+        char why[256];
+        for (int f69_mode = 6; f69_mode <= 8; f69_mode++) {
+            char name[64];
+            snprintf(name, sizeof name, "rt_artifact_sum%d.bin", f69_mode);
+            build_artifact(name, f69_mode);
+            uint8_t* bb = 0; uint64_t bl = 0;
+            CK_EQ(infy_art_read_file(name, &m, &bb, &bl), 0);
+            CK_EQ(infy_art_sum_compare(&m, bb, bl, good, 2u, why, sizeof why), -1);
+            if (f69_mode == 6) CK(strstr(why, "不符") != 0);
+            if (f69_mode == 7) CK(strstr(why, "12 的整数倍") != 0);
+            if (f69_mode == 8) CK(strstr(why, "第 1 行") != 0);
+            if (f69_mode == 7) {
+                uint32_t badn = 99u;
+                CK_EQ(infy_art_sum_count(&m, bb, bl, &badn), -1);
+            }
+            if (f69_mode == 8) {
+                InfyStr x = { (const uint8_t*)"", 0 };
+                CK_EQ(infy_art_sum_row(&m, bb, bl, 1, &x, &x, &x), -1);
+            }
+            free(bb);
+        }
+    }
+
     /* a corrupted trailer CRC must reject the file (§7.4 self-validation) */
     build_artifact("rt_artifact_bad.bin", 1);
     uint8_t* b2 = 0; uint64_t l2 = 0;
@@ -1668,7 +1770,8 @@ static void test_artifact(void) {
         long sz = ftell(src);
         fseek(src, 0, SEEK_SET);
         uint8_t* img = (uint8_t*)malloc((size_t)sz * 2u);
-        fread(img, 1, (size_t)sz, src);
+        size_t got = fread(img, 1, (size_t)sz, src);
+        (void)got; /* fixture length is checked by infy_art_read_file below */
         fclose(src);
         FILE* dst = fopen("rt_artifact_dup.bin", "wb");
         fwrite(img, 1, (size_t)sz, dst);
@@ -1717,6 +1820,24 @@ static void test_artifact(void) {
         { const char* why = 0; CK_EQ(infy_art_env_check(&fm, fb, fl, &why), 0); }
         CK_EQ(infy_art_lock_key_index(&fm, fb, fl, "std.chain.lock:db"), 0);
         CK_EQ(infy_art_lock_key_index(&fm, fb, fl, "std.chain.lock:nope"), -1);
+        /* F69: the Rust writer's one `.inf sum` row decodes through the C reader and matches the
+         * same expected table; a different dirhash is refused. */
+        {
+            uint32_t fsn = 0;
+            CK_EQ(infy_art_sum_count(&fm, fb, fl, &fsn), 0);
+            CK_EQ(fsn, 1u);
+            InfyStr fp = { (const uint8_t*)"", 0 }, fv = { (const uint8_t*)"", 0 }, fh = { (const uint8_t*)"", 0 };
+            CK_EQ(infy_art_sum_row(&fm, fb, fl, 0, &fp, &fv, &fh), 0);
+            CK(fp.len == 8u && memcmp(fp.ptr, "dep/core", 8) == 0);
+            CK(fv.len == 5u && memcmp(fv.ptr, "1.2.3", 5) == 0);
+            CK(fh.len == 7u && memcmp(fh.ptr, "h1:AAAA", 7) == 0);
+            static const InfyExpectedSum fexp[1] = { { "dep/core", "1.2.3", "h1:AAAA" } };
+            char fwhy[256];
+            CK_EQ(infy_art_sum_compare(&fm, fb, fl, fexp, 1u, fwhy, sizeof fwhy), 0);
+            static const InfyExpectedSum fbad[1] = { { "dep/core", "1.2.3", "h1:BBBB" } };
+            CK_EQ(infy_art_sum_compare(&fm, fb, fl, fbad, 1u, fwhy, sizeof fwhy), -1);
+            CK(strstr(fwhy, "不符") != 0);
+        }
         CK_EQ(fm.target_triple.len, 21u);
         CK(memcmp(fm.target_triple.ptr, "x86_64-pc-windows-gnu", 21) == 0);
         CK_EQ(fm.platform.len, 7u);
@@ -1768,6 +1889,9 @@ static void test_artifact(void) {
 
     /* this harness binary is not an INFY artifact, so infy_art_self() fails cleanly */
     CK_EQ(infy_art_self(&m, &b2, &l2), -1);
+    /* F69: without an artifact (or before a generated main registers expectations) the self-check
+     * is a no-op, never a false refusal. */
+    CK_EQ(infy_sum_self_check(), 0);
 }
 
 /* ============================ 12. host protocol (§11) ============================ */
@@ -2034,10 +2158,10 @@ static void test_diag_rendering(void) {
     fprintf(src, "    var secs: u32 = ticks * 1.5;\n");
     fclose(src);
 
-    freopen("rt_render.log", "wb", stderr);
+    redirect_stderr("rt_render.log", "wb");
     infy_rt_catch(e_render_panic, 0, 0);
     fflush(stderr);
-    freopen("rt_diag.log", "ab", stderr);
+    redirect_stderr("rt_diag.log", "ab");
 
     size_t n = 0;
     char* got = slurp("rt_render.log", &n);
@@ -2057,11 +2181,11 @@ static void test_diag_rendering(void) {
 
     /* a location whose file cannot be read prints the documented placeholder */
     static const char* badfile = "rt_does_not_exist.infy";
-    freopen("rt_render2.log", "wb", stderr);
+    redirect_stderr("rt_render2.log", "wb");
     InfyNodeLoc l2 = { badfile, 7, 3, 1, 0 };
     infy_report(R_UNWRAP_NONE, 0, 4, 9, &l2);
     fflush(stderr);
-    freopen("rt_diag.log", "ab", stderr);
+    redirect_stderr("rt_diag.log", "ab");
     char* g2 = slurp("rt_render2.log", &n);
     CK(strstr(g2, "<source unavailable>") != 0);
     CK(strstr(g2, "runtime[R-0005]: ") != 0);
@@ -2076,7 +2200,7 @@ static void test_diag_rendering(void) {
     free(g2);
 
     /* every normative R- code renders with its table title (§9.3/§9.7) */
-    freopen("rt_render3.log", "wb", stderr);
+    redirect_stderr("rt_render3.log", "wb");
     static const uint32_t codes[] = { 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007,
                                       0x0008, 0x0009, 0x0010, 0x0011, 0x0012, 0x0703, 0x0710,
                                       0x0720, 0x0722, 0x0723, 0x0730, 0x0802, 0x0803, 0x0900,
@@ -2084,7 +2208,7 @@ static void test_diag_rendering(void) {
     for (size_t i = 0; i < sizeof codes / sizeof codes[0]; i++)
         infy_report((InfyRCode)codes[i], 0, 1, 1, LOC(1, 1, 0));
     fflush(stderr);
-    freopen("rt_diag.log", "ab", stderr);
+    redirect_stderr("rt_diag.log", "ab");
     char* g3 = slurp("rt_render3.log", &n);
     for (size_t i = 0; i < sizeof codes / sizeof codes[0]; i++) {
         char needle[32];
@@ -2221,11 +2345,11 @@ static void test_misc(void) {
     infy_leak_check();                  /* must not panic now */
 
     /* the log sink B-track print maps to (§7.7.1 item 4) */
-    freopen("rt_log.log", "wb", stderr);
+    redirect_stderr("rt_log.log", "wb");
     infy_log(2, infy_str_of("normalised 3 rows"), "python", 88);
     infy_log(4, infy_str_of("bad"), "python", 1);
     fflush(stderr);
-    freopen("rt_diag.log", "ab", stderr);
+    redirect_stderr("rt_diag.log", "ab");
     size_t n = 0;
     char* lg = slurp("rt_log.log", &n);
     CK(strstr(lg, "[info] python:88: normalised 3 rows") != 0);
@@ -2256,7 +2380,7 @@ static void e_free_leaky(void) {
 
 int main(int argc, char** argv) {
     /* diagnostics go to a log so the console shows only assertion results */
-    freopen("rt_diag.log", "wb", stderr);
+    redirect_stderr("rt_diag.log", "wb");
     /* unbuffered: if a case crashes the process, the console still holds the last section run */
     setvbuf(stdout, NULL, _IONBF, 0);
 
@@ -2268,7 +2392,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 16; i++) printf("%llu\n", (unsigned long long)g_range_vals[i]);
         for (int i = 0; i < 12; i++) printf("%d ", g_perm[i]);
         printf("\n");
-        freopen("rt_diag.log", "ab", stderr);
+        redirect_stderr("rt_diag.log", "ab");
         return 0;
     }
 
