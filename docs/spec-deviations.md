@@ -2114,3 +2114,14 @@ clause 为 §3.12、group 为 `G_PAT`；规范原有 210 码，扩展后 211 码
 * **(c) 证据。** `cargo test --offline --lib -j 1` **719 passed / 0 failed**（含 F69 的 `codegen`/`cli` 锁点）；C harness `gcc -std=c11 -O1 -Wall -Wextra runtime/infy_rt.c runtime/test_rt.c -o target/scratch/rt_tests -lpthread -lm` 零告警且 **32482 assertions / 0 failures**；`scripts/f69-sum-selfcheck-probe.sh --apply` 实测 good rc=0、bad-swap rc=3 + `E-0560`、bad-ragged/bad-count rc=3 ⇒ `SUMMARY fails=0`。
 * **(d) 边界。** 未新增热更新/重签机制；仅校验产物内 sum 与构建期 lock 的一致性与形态，不声称已实现 sumdb 联网核验（`E-0561`/`E-0562` 仍未发射）。
 
+
+
+## D-78 F72 std native 发射的布局/释放裁定与两个清理缺陷、Unix `process_exec` 修复
+
+F72 阶段 [8] 按 `stdlib` 签名表直接发射 native 行，不把 std 具名类型当用户 ADT 合成；`infy_rt.h` 的运行时结构才是布局真值源：
+
+* **(a) std 具名类型映射。** `IoErr`=`InfyIoErr`（40/8）、`Guard`=`uint64_t`（8/8）、`HostErr`=`int8_t`（1/1）、`UnixTs`=`int64_t`（8/8）、`File`=`InfyFileHandle`（32/8）、`ExecResult`=`InfyExecResult`（56/8）、`MemStats`=`InfyMemStats`（32/8）；`Result<File,IoErr>`/`Result<ExecResult,IoErr>` 布局断言分别 80/8、104/8。`File` drop 调 `infy_fs_close`，`ExecResult` drop 两个 `InfyString`，`IoErr` drop `message`，`Guard` drop 调 `infy_lock_release`，`Result` 按 `is_ok` 只 drop 一侧，`Option` 按 `some` drop `val`。
+* **(b) std 调用范围。** 已发射 17 个 native 行（`chain.id/node_idx/yield_now/lock`、`env.tick`、`fs.exists/read_to_str/write_file/mkdir_p/open`、`process.exec`、`host.query/query_str/set`、`rt.mem_stats`、`time.now`）；`std.chain.lock` 只接受字符串字面量（与 F70 的 ResourceKeys 声明一致），`process.exec` 的 args 当前只接受字符串数组字面量；其余已绑定项在阶段 [8] 显式 `CgError` 点名 `std.<pkg>.<name>` 与“尚未发射”，不假装成功。非 native 的 `std.net` 三条仍为阶段 [4] `E-0202`。
+* **(c) 既有后端缺陷修复。** ① 所有 drop shim 先输出前置声明再输出定义，且结构体 drop 不再在体内重复声明 `p`（否则 `Result<String, IoErr>` 的 shim 定义顺序会触发 C11 隐式声明/重定义）；② `codegen::drain_pops` 改为克隆快照发射而不清空清理队列，修复 `if (cond) { return; }` 提前返回时编译期“消耗”外层登记条目、fallthrough 路径少 pop 一次导致运行时清理栈二次 drop 的段错误（回归测试 `early_return_keeps_outer_cleanup_entries_for_the_fallthrough_path`）。
+* **(d) Unix `process_exec` 修复。** `runtime/infy_rt.c` 的 POSIX 分支原 `select` 循环在管道 EOF 后每次 `read` 返回 0 却继续把它当可读，造成 100% CPU 死循环；现按 fd 关闭状态逐管摘除并在 EOF 后收尾，超时则先 `kill(pid, SIGKILL)` 再 `waitpid`，`out->code` 置 -1；`_WIN32` 分支未动。`test_rt.c` 补 `/bin/sh` 输出/退出码/超时回归用例。
+* **(e) 证据。** `cargo test --offline --lib -j 1` **726 passed / 0 failed**；`cargo check --offline --lib -j 1` 0 error / 0 warning；`scripts/f70-f72-std-native-probe.sh --apply` **7/7 PASS、`SUMMARY fails=0`**；C harness `gcc -std=c11 -O1 -Wall -Wextra runtime/infy_rt.c runtime/test_rt.c -o target/scratch/rt_tests -lpthread -lm` 零告警且 **32493 assertions / 0 failures**。

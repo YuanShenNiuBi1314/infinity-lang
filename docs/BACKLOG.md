@@ -1280,7 +1280,7 @@
       `InfyMetaFixed` 之后没人碰）与 **G21/G27**（sumdb 记录与 inclusion proof、`INFY_NOSUMDB`/`[net] nosumdb`
       的消费者），`E-0561`/`E-0562` **至今零发射点**；比对范围也只到 `dirh`，`dirh-m` 不在 `.inf sum` 里。
 
-- [ ] F17 **容器里的 `ResourceKeys` 与 `EnvOffsets` 是空集**（C3 轮确认）：冻结的 208 字节 `.inf meta` 没有 `EnvOffsets` 槽位，
+- [x] F17 **容器里的 `ResourceKeys` 与 `EnvOffsets` 是空集**（C3 轮确认）：冻结的 208 字节 `.inf meta` 没有 `EnvOffsets` 槽位，
       `ResourceKeys` 连名字都没被前端收集（`std.chain.lock("db")` 的键名在 `sema`/`hir` 里没有出口），
       所以 `artifact::Content.resource_keys` 恒为 `Vec::new()`，`EnvOffsets` 只能让运行时走默认值。
       而 `src/hir.rs` 其实**已经算出** §4.6/§10 的 11 个偏移并有金样（`hir::tests`），只是没写进产物。
@@ -1297,6 +1297,12 @@
       数字：`cargo test --offline --lib -j 1` **619 passed / 0 failed**（`artifact` 18 → **24**）、
       rt **32382 / 0**、两条 IFBC **180/180** + `cmp` 无差异、tour 六连全 exit 0、产物 **204548** 字节
       （宿主镜像 203397 + blob 1087 + 段尾 64；blob 的 +349 = 180 字节的表 + 11 个池项）。
+      **cloud-daily-20261229 完成（补上被 F70 卡住的第②格）**：`src/sema.rs` 的 `Program.resource_keys` 收集通过阶段 [4]
+      的 `std.chain.lock` 字面量参数（按字节序去重），`src/cli.rs::build_c` 把排序去重后的键传给 `stage9` 写入
+      `artifact::Content.resource_keys`，`artifact::dump_info` 在 `n_resource_keys` 后逐条打印 `resource_keys[i] <key>`；
+      `scripts/f70-f72-std-native-probe.sh --apply` 实测 keys `alpha,beta,zeta` 字节序去重、把产物 blob 池里的
+      `beta` 改成 `betx` 后运行时拒绝（exit 3 + `is not in the artifact's ResourceKeys table`），**7/7 PASS、`SUMMARY fails=0`**；
+      `cargo test --offline --lib -j 1` **726 passed / 0 failed**。
 
 - [x] F18 **C 侧 `infy_art_dump_meta` 的 `meta` 段行写死 `off=0 len=0`**（C3 轮读真实产物时发现，`infy_rt.c:3119`）：
       真实容器里 meta 是 `off=0 len=208`。这是**打印错误**不是容器错误（Rust 侧 `artifact::dump_sections` 打的是真 208），
@@ -1570,12 +1576,26 @@
       改动时把 `cli::tests::a_std_package_call_is_refused_and_never_faked` 的期望码集与 D-50(b) **一起**改掉，不许只放宽测试。
       **cron-46 验收**：四条锁点全绿，release 命令级复验通过；net 三条各 `E-0202`，fs 合法调用 exit 0；偏差 **D-61**。阶段 [8] 未发射，新登记 **F72**。
       **cron-46 验收**：四条锁点全绿，release 命令级复验通过；net 三条各 `E-0202`，fs 合法调用 exit 0；偏差 **D-61**。阶段 [8] 未发射，新登记 **F72**。
-- [ ] F72 **阶段 [8] 尚未发射 F40 已绑定的 std 调用**（F40 轮实测确认）：
+- [x] F72 **阶段 [8] 尚未发射 F40 已绑定的 std 调用**（F40 轮实测确认）：
       阶段 [1]–[5] 已能解析 native + 调用形态的 23 项并检查参数/返回类型（偏差 **D-61**），
       但 `codegen` 没有与 `stdlib::fn_sig` 对应的通用调用发射面。⇒ `infy check` 可以成功，
       `infy build` 仍不能据此声称调用会生成或运行。验收：至少 `std.fs.read_to_str` 与
       `std.chain.id` 从同一 release 二进制走通 check → build → run，生成 C 中出现对应 native 符号；
       无 native 的 `std.net` 三条继续显式 `E-0202`，不得回退成假成功。
+      **cloud-daily-20261229 完成**：`src/codegen.rs` 新增 `std_call`（`cur_file` + `std_pkg_of_recv` 识别 `std.<pkg>`
+      与 `import "std/<pkg>" as alias`，`std_args` 按签名形参名/位置映射），已发射 **17 个** native 行：
+      `std.chain.id/node_idx/yield_now/lock`、`std.env.tick`、`std.fs.exists/read_to_str/write_file/mkdir_p/open`、
+      `std.process.exec`、`std.host.query/query_str/set`、`std.rt.mem_stats`、`std.time.now`；其中
+      `std.chain.lock` 只收字符串字面量（动态键显式拒绝）、`File`/`IoErr`/`Guard`/`HostErr`/`ExecResult`/`MemStats`/`UnixTs`
+      有 C 布局与 drop shim（`File` 关句柄、`ExecResult` drop 两个 String、`Result` 按 `is_ok` 分侧 drop）；
+      其余已绑定的 std 项在阶段 [8] 显式 `CgError` 点名 `std.<pkg>.<name>` 与"尚未发射"，不回退假成功。
+      顺带修两个既有后端缺陷：drop shim 统一先前置声明再定义（且不再在结构体 drop 体内重复声明 `p`）、
+      `drain_pops` 改为快照而不清空（提前 `return` 不再让 fallthrough 路径少 pop 一层导致运行时二次 drop）；
+      Unix 侧 `infy_process_exec` 的 select 循环在管道 EOF 后持续可读造成 100% CPU 死循环，超时也未 kill 子进程，
+      一并修复（NT 分支未动）。验证：`cargo test --offline --lib -j 1` **726 passed / 0 failed**（新增
+      `codegen` 5 条、`cli` 1 条、`sema` 1 条），`scripts/f70-f72-std-native-probe.sh --apply` **7/7 PASS**（含生成 C 中
+      17 个 native 符号、产物运行 exit 0 并写出 `hi`/`made-dir`、缺文件走 `Err` → `R-0002` exit 3、改锁键 exit 3），
+      C harness **32493 assertions / 0 failures**，`cargo check --offline --lib -j 1` 0 error / 0 warning；偏差 **D-78**。
 - [x] F73 **TypeAlias/Static 的 Dyn 声明未在 trait 注册后校验**（F52 终审发现，cloud-daily-20261228 修复）：
       `type A = dyn Nope;` 与 `static S: dyn Nope` 在 collect 期只登记 `Ty::Dyn`，`check_item`
       没有对应分支，未知 trait/非对象安全 trait 均无 `E-0131`/`E-0167`。验收：两类声明各有未知 trait
@@ -2046,7 +2066,7 @@
       `scripts/f69-sum-selfcheck-probe.sh --apply` 实测 good rc=0、bad-swap rc=3 + `E-0560`、bad-ragged/bad-count
       rc=3 且原因分别命中 ⇒ `SUMMARY fails=0`。
 
-- [ ] F70 **`std.chain.lock` 从 INFY 源码不可达 ⇒ `ResourceKeys` 永远是空集，F17 的第二半没有输入**（F17 轮实测）：
+- [x] F70 **`std.chain.lock` 从 INFY 源码不可达 ⇒ `ResourceKeys` 永远是空集，F17 的第二半没有输入**（F17 轮实测）：
       `target/scratch/f17/probe`（`fn claim() { let g = std.chain.lock("db"); }`）走 `infy check` 得
       **exit 2 + 2 条**（`E-0101 未声明的标识符 std` + `E-0110 类型 <invalid> 没有方法 lock`），
       所以没有任何真程序能带着资源名走到阶段 [9]。根因不在这条，在 **F40**（任何 `import "std/…"`
@@ -2059,6 +2079,14 @@
       `Content.resource_keys`（排序是必须的：`write()` 的字节是内容的函数，收集顺序若来自一次 AST 遍历就
       不再可复现），并给 `infy artifact info` 的 `resource_keys` 出行 + 一条命令级探针。
       做完之前**不许**写"锁键声明已被真程序校验"——今天校验的代码在，喂它的表还恒空。
+     **cloud-daily-20261229 完成**：`std.chain.lock("db")` 现在过 `infy check`；`src/sema.rs` 新增
+     `Program.resource_keys: BTreeSet<String>`，在 `check_std_member` 对通过阶段 [4] 的 `std.chain.lock` 调用收集
+     字面量参数（命名实参优先 `resource`，否则首个实参；只收 `Lit::Str`/`Lit::Cord`，非字面量不猜），
+     `src/cli.rs::build_c` 将排序去重后的键传给 `stage9` 写入 `artifact::Content.resource_keys`，
+     `artifact::dump_info` 打印 `resource_keys[i]`。新增 `sema::tests::std_chain_lock_literals_are_collected_sorted_and_deduplicated`、
+     `cli::tests::std_native_calls_check_build_run_and_declare_resource_keys` 与命令级探针
+     `scripts/f70-f72-std-native-probe.sh`；实测 keys `alpha,beta,zeta` 字节序且去重，篡改产物 blob 池锁键
+     `beta`→`betx` 后运行时按 §11.2 拒绝（exit 3，`is not in the artifact's ResourceKeys table`）。
 
 - [x] F71 **C 侧 `infy_art_read_file` 的 meta 区段越界校验比 Rust 少两格（`events` 与 `rodata`）⇒ 同一份坏字节两侧结论不同**（F18 轮读代码时发现）：
       Rust 侧 `src/artifact.rs:869-882` 对 **8** 个区段做 `off+len > blob_len ⇒ Bad::SegmentRangeEscapesBlob`
