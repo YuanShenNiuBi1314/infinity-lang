@@ -2125,3 +2125,12 @@ F72 阶段 [8] 按 `stdlib` 签名表直接发射 native 行，不把 std 具名
 * **(c) 既有后端缺陷修复。** ① 所有 drop shim 先输出前置声明再输出定义，且结构体 drop 不再在体内重复声明 `p`（否则 `Result<String, IoErr>` 的 shim 定义顺序会触发 C11 隐式声明/重定义）；② `codegen::drain_pops` 改为克隆快照发射而不清空清理队列，修复 `if (cond) { return; }` 提前返回时编译期“消耗”外层登记条目、fallthrough 路径少 pop 一次导致运行时清理栈二次 drop 的段错误（回归测试 `early_return_keeps_outer_cleanup_entries_for_the_fallthrough_path`）。
 * **(d) Unix `process_exec` 修复。** `runtime/infy_rt.c` 的 POSIX 分支原 `select` 循环在管道 EOF 后每次 `read` 返回 0 却继续把它当可读，造成 100% CPU 死循环；现按 fd 关闭状态逐管摘除并在 EOF 后收尾，超时则先 `kill(pid, SIGKILL)` 再 `waitpid`，`out->code` 置 -1；`_WIN32` 分支未动。`test_rt.c` 补 `/bin/sh` 输出/退出码/超时回归用例。
 * **(e) 证据。** `cargo test --offline --lib -j 1` **726 passed / 0 failed**；`cargo check --offline --lib -j 1` 0 error / 0 warning；`scripts/f70-f72-std-native-probe.sh --apply` **7/7 PASS、`SUMMARY fails=0`**；C harness `gcc -std=c11 -O1 -Wall -Wextra runtime/infy_rt.c runtime/test_rt.c -o target/scratch/rt_tests -lpthread -lm` 零告警且 **32493 assertions / 0 failures**。
+
+## D-79 F69 自路径读取在 Windows 上缺少 NUL 终止（CI 2026-12-29）
+
+`self_path()` 的 Windows 分支用 `WideCharToMultiByte` 显式传入长度 `n` 把 `GetModuleFileNameW` 的结果转成 UTF-8，但该调用**不会**写终止 NUL；随后 `infy_art_read_file(path, …)` 把未终止的栈缓冲区当 C 字符串传给 `MultiByteToWideChar(..., -1, ...)`。CI 日志里路径末尾出现未初始化栈字节 `0x7f`（`boom.exe\x7f`），`CreateFileW` 因而失败，F69 启动自校验误报 `artifact rejected: cannot read ...` 并让 `cli::tests::run_forwards_the_program_streams_and_a_runtime_panic_maps_to_exit_3` 失败。
+
+* **(a) 修复。** 将 `self_path` 改为内部入口 `infy_self_path`（`runtime/infy_rt_internal.h` 声明），入口先清 `out[0]`，Windows 分支在 `w < cap` 后显式写 `out[w] = 0`；Apple 分支同样防御性写 `out[cap - 1] = 0`；POSIX 分支原本已写 NUL。`infy_art_self` 的 `path` 缓冲先置零。
+* **(b) 测试。** `runtime/test_rt.c` 新增回归断言：把 4096 字节缓冲预填 `0x7f`，调用 `infy_self_path` 后要求 `strlen` 结果非空、小于缓冲且 NUL 之前不含 `0x7f`；在未修复的 Windows 分支上该断言会因残留栈字节而失败。
+* **(c) 证据。** C harness **32496 assertions / 0 failures**（+3，原 32493）；`cargo check --offline --lib -j 1` 0 error / 0 warning；`cargo test --offline --lib -j 1` **726 passed / 0 failed**。Windows CI 重跑以 GitHub Actions 结果为准。
+

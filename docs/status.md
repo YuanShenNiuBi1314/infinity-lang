@@ -2430,7 +2430,7 @@ CPython 3.13 能力表的 `RETURN_CONST@0x67` 数值行与名字行都改为 `re
 实测：**683 → 689 passed / 0 failed**（`btrack` 37→**40**、`ifbc` 22→**25**），F60 定向 Rust
 **6 passed / 0 failed**；`cargo check --offline --lib -j 1` exit 0、0 warning，test target 2 条
 既有 warning 未变。C 生产链与替身链各 **267 asserts / 267 pass / 0 FAIL**，stdout 相同；
-`infy_ifbc.c` 与 `infy_rt.c` 单独编译均 0 warning，rt harness **32493 assertions / 0 failures**。
+`infy_ifbc.c` 与 `infy_rt.c` 单独编译均 0 warning，rt harness **32496 assertions / 0 failures**。
 三处变异分别破坏 Rust opcode 解码、Rust 字面量装载校验与 C 整数构造，均被对应测试证红；
 每次按字节 + SHA-256 + CRLF 恢复，恢复后 Rust **6/6**、C **267/267** 控制通过。release tour
 check/build/test/run/`--verify-reproducible` 均 exit 0，产物 **205951** 字节、C11 **12512** 字节、
