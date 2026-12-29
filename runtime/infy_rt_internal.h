@@ -357,6 +357,9 @@ uint32_t infy_art_rd_u32(const uint8_t* p);
 uint64_t infy_art_rd_u64(const uint8_t* p);
 void     infy_art_wr_u32(uint8_t* p, uint32_t v);
 void     infy_art_wr_u64(uint8_t* p, uint64_t v);
+/* Running executable's path, NUL-terminated; exposed so test_rt can pin the Windows
+ * `WideCharToMultiByte` termination fix (CI failure 2026-12-29). */
+int      infy_self_path(char* out, size_t cap);
 int      infy_art_parse_trailer(const uint8_t* file, uint64_t file_len, InfyArtTrailer* out,
                                const char** why);
 

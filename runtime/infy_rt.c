@@ -3368,16 +3368,24 @@ void infy_art_dump_meta(const InfyMetaFixed* m, const uint8_t* blob, uint64_t bl
 }
 
 /* ---- the running executable's own container ---- */
-static int self_path(char* out, size_t cap) {
+int infy_self_path(char* out, size_t cap) {
+    if (!out || cap == 0) return -1;
+    out[0] = 0;
 #if defined(_WIN32)
     wchar_t wbuf[4096];
     DWORD n = GetModuleFileNameW(0, wbuf, 4096);
     if (n == 0 || n >= 4096) return -1;
     int w = WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)n, out, (int)cap, 0, 0);
-    return (w > 0 && (size_t)w < cap) ? 0 : -1;
+    if (w <= 0 || (size_t)w >= cap) return -1;
+    /* WideCharToMultiByte with an explicit source length does NOT NUL-terminate `out`.
+     * Without this byte, the path passed to CreateFileW ran into uninitialized stack bytes
+     * (CI 2026-12-29 saw a trailing 0x7f after boom.exe) and the self-read failed. */
+    out[w] = 0;
+    return 0;
 #elif defined(__APPLE__)
     uint32_t n = (uint32_t)cap;
     if (_NSGetExecutablePath(out, &n) != 0) return -1;
+    out[cap - 1] = 0;
     return 0;
 #else
     ssize_t n = readlink("/proc/self/exe", out, cap - 1);
@@ -3395,8 +3403,9 @@ int infy_art_self(InfyMetaFixed* out_meta, uint8_t** blob, uint64_t* blob_len) {
     static uint64_t cached_len;
     if (!tried) {
         char path[4096];
+        path[0] = 0;
         tried = 1;
-        if (self_path(path, sizeof path) == 0) {
+        if (infy_self_path(path, sizeof path) == 0) {
             uint8_t* b = 0; uint64_t bl = 0;
             if (infy_art_read_file(path, &meta, &b, &bl) == 0) {
                 result = 0; cached_blob = b; cached_len = bl;

@@ -1887,6 +1887,18 @@ static void test_artifact(void) {
         free(fb);
     }
 
+    /* F69 hotfix: `infy_self_path` must NUL-terminate on every host. On Windows,
+     * WideCharToMultiByte with an explicit length leaves the byte after the path untouched;
+     * prefill with 0x7f so a missing terminator shows up as garbage inside `strlen`. */
+    {
+        char sp[4096];
+        memset(sp, 0x7f, sizeof sp);
+        sp[sizeof sp - 1] = 0;
+        CK_EQ(infy_self_path(sp, sizeof sp), 0);
+        size_t sn = strlen(sp);
+        CK(sn > 0 && sn < sizeof sp);
+        CK(memchr(sp, 0x7f, sn) == 0);
+    }
     /* this harness binary is not an INFY artifact, so infy_art_self() fails cleanly */
     CK_EQ(infy_art_self(&m, &b2, &l2), -1);
     /* F69: without an artifact (or before a generated main registers expectations) the self-check
