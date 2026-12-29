@@ -296,6 +296,36 @@ impl<'a> Layouter<'a> {
     }
 
     fn adt(&mut self, name: &str) -> Result<Layout, HirError> {
+        // §10 / F72: the two opaque return types of the std native table that INFY-owned locals
+        // carry without a user declaration. Their layouts are the runtime `InfyIoErr`
+        // (`enum kind; InfyString message; uint32_t raw_errno`) and the opaque guard handle
+        // (`uint64_t`), fixed in `runtime/infy_rt.h`; keeping them here means `let r = …` and
+        // `let g = …` get a real layout instead of `UnresolvedType`.
+        if name == "IoErr" {
+            let fields = [Ty::Prim(Prim::U32), Ty::String, Ty::Prim(Prim::U32)];
+            return Ok(self.record(&fields)?.layout);
+        }
+        if name == "Guard" {
+            return self.layout(&Ty::Prim(Prim::U64));
+        }
+        if name == "UnixTs" {
+            return self.layout(&Ty::Prim(Prim::I64));
+        }
+        if name == "HostErr" {
+            return self.layout(&Ty::Prim(Prim::I8));
+        }
+        if name == "File" {
+            // `InfyFileHandle { uint8_t* buf; uint64_t len, cap; uint8_t readonly }` (infy_rt.h).
+            return Ok(Layout { size: 32, align: 8 });
+        }
+        if name == "ExecResult" {
+            // `InfyExecResult { InfyString stdout_bytes, stderr_bytes; int32_t code }`.
+            return Ok(Layout { size: 56, align: 8 });
+        }
+        if name == "MemStats" {
+            // `InfyMemStats { uint64_t live_bytes, live_objs, total_allocs, arena_bytes }`.
+            return Ok(Layout { size: 32, align: 8 });
+        }
         if let Some(alias) = self.prog.aliases.get(name) {
             let alias = alias.clone();
             return self.layout(&alias);
@@ -446,6 +476,9 @@ pub struct HirFn {
     pub name: String,
     pub package: String,
     pub symbol: String,
+    /// Source file this item was lowered from; stage [8] uses it to resolve `std` import aliases
+    /// exactly as stage [4] did (F72).
+    pub file: FileId,
     /// §3.3 `event` vs `fn`.
     pub is_event: bool,
     /// `;`-bodied: A-track `extern` or a host-provided event (§3.3, §7.6).
@@ -544,6 +577,8 @@ pub struct HirChain {
     pub name: String,
     pub package: String,
     pub symbol: String,
+    /// Source file of the chain item (F72: `std` alias resolution in chain bodies).
+    pub file: FileId,
     pub frame: HirFrame,
     pub nodes: Vec<HirNode>,
     /// Named anchors (`goto("anchor")`, §8.2) → node index.
@@ -977,6 +1012,7 @@ pub fn lower(prog: &Program, cfg: &HirConfig) -> HirCrate {
                 name: f.name.clone(),
                 package: f.package.clone(),
                 symbol: mangle(&f.package, &f.name),
+                file: f.file,
                 is_event: f.is_event,
                 is_foreign: f.is_foreign,
                 is_unsafe: f.is_unsafe,
@@ -1060,6 +1096,7 @@ pub fn lower(prog: &Program, cfg: &HirConfig) -> HirCrate {
             name: c.name.clone(),
             package: c.package.clone(),
             symbol: mangle(&c.package, &c.name),
+            file: c.file,
             frame,
             nodes,
             labels: c.labels.iter().map(|(k, v)| (k.clone(), *v as u32)).collect(),

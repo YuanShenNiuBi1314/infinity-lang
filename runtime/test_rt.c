@@ -2291,6 +2291,42 @@ static void test_fs(void) {
     CK_EQ(infy_fs_read_all("rt_fs_probe.txt", &data, &len, &err), 0);
     CK_EQ(len, 10u);
     infy_free(data);
+
+#if !defined(_WIN32)
+    /* Unix process_exec: both pipes reach EOF; the old select loop spun on read()==0 forever.
+     * Also covers non-zero exit and timeout reaping (timeout => code -1, no zombie). */
+    {
+        InfyExecResult out;
+        InfyIoErr e;
+        const char* a1[] = { "-c", "printf out; printf err >&2; exit 3" };
+        memset(&e, 0, sizeof e);
+        CK_EQ(infy_process_exec("/bin/sh", a1, 2u, 2000u, &out, &e), 0);
+        CK_EQ(out.code, 3);
+        InfyStr so = infy_string_as_str(&out.stdout_bytes);
+        InfyStr se = infy_string_as_str(&out.stderr_bytes);
+        CK_EQ(so.len, 3u);
+        CK_EQ(se.len, 3u);
+        CK(memcmp(so.ptr, "out", 3) == 0);
+        CK(memcmp(se.ptr, "err", 3) == 0);
+        infy_string_drop(&out.stdout_bytes);
+        infy_string_drop(&out.stderr_bytes);
+
+        const char* a2[] = { "-c", "exit 7" };
+        memset(&e, 0, sizeof e);
+        CK_EQ(infy_process_exec("/bin/sh", a2, 2u, 2000u, &out, &e), 0);
+        CK_EQ(out.code, 7);
+        CK_EQ(infy_string_as_str(&out.stdout_bytes).len, 0u);
+        infy_string_drop(&out.stdout_bytes);
+        infy_string_drop(&out.stderr_bytes);
+
+        const char* a3[] = { "-c", "sleep 5" };
+        memset(&e, 0, sizeof e);
+        CK_EQ(infy_process_exec("/bin/sh", a3, 2u, 50u, &out, &e), 0);
+        CK_EQ(out.code, -1);
+        infy_string_drop(&out.stdout_bytes);
+        infy_string_drop(&out.stderr_bytes);
+    }
+#endif
 }
 
 /* ============================ 15. mem stats + log + inits (§10.14, §7.7.1) ============================ */

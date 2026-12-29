@@ -272,6 +272,10 @@ pub struct Program {
     /// virtual module, so `std.<pkg>.<item>` resolves in every file without an import.
     pub std_ns: BTreeMap<(FileId, String), String>,
     pub ty_of: HashMap<Span, Ty>,
+    /// §11.2 / F70: every string literal passed to a bound `std.chain.lock("…")`, in bytewise
+    /// order. Stage [9] writes this into the container's `ResourceKeys` region; a `BTreeSet` keeps
+    /// the build a function of the program rather than of AST traversal order.
+    pub resource_keys: BTreeSet<String>,
     pub entry: Option<EntryPoint>,
     pub package_order: Vec<String>,
     pub struct_of_trait_method: BTreeMap<(String, String), usize>,
@@ -290,7 +294,7 @@ impl Program {
             structs: Vec::new(), enums: Vec::new(), fns: Vec::new(), chains: Vec::new(), traits: Vec::new(),
             impls: Vec::new(), consts: Vec::new(), statics: Vec::new(), aliases: BTreeMap::new(),
             by_path: BTreeMap::new(), import_map: BTreeMap::new(), std_ns: BTreeMap::new(),
-            ty_of: HashMap::new(), entry: None,
+            ty_of: HashMap::new(), resource_keys: BTreeSet::new(), entry: None,
             package_order: Vec::new(), struct_of_trait_method: BTreeMap::new(), warnings: 0,
         }
     }
@@ -2910,6 +2914,20 @@ impl<'a> Checker<'a> {
                 None,
             );
         }
+        // F70 (§11.2): a call that passed the closed §10 checks above is the only place a resource
+        // name can enter a build. Record the literal key; a non-literal argument is not guessable
+        // and is refused later by stage [8] rather than silently left out of the declaration.
+        if pkg == "chain" && name == "lock" {
+            let key_arg = args
+                .iter()
+                .find(|a| a.name.as_deref() == Some("resource"))
+                .or_else(|| args.first());
+            if let Some(a) = key_arg {
+                if let ExprKind::Lit(Lit::Str(s)) | ExprKind::Lit(Lit::Cord(s)) = &a.expr.kind {
+                    self.prog.resource_keys.insert(s.clone());
+                }
+            }
+        }
         match &sig.ret {
             Some(t) => self.ty_from_ast(t, &empty_generics),
             None => Ty::Unit,
@@ -4325,6 +4343,27 @@ mod tests {
     /// Before the fix both were registered with the collecting-time raw `Ty::Dyn(name)` and never
     /// revisited, so `dyn Nope` / `dyn Generic` produced no diagnostic and downstream layout saw
     /// an unpruned dyn. The positive half pins the legal `dyn Trait` after traits exist.
+    /// F70 (§11.2): stage [4] is the only place a lock resource can enter a build, so only calls
+    /// that survived the §10 checks contribute. A `BTreeSet` supplies bytewise order and dedup
+    /// without depending on traversal order; a non-literal argument contributes nothing and is
+    /// later refused explicitly by stage [8] (never silently omitted).
+    #[test]
+    fn std_chain_lock_literals_are_collected_sorted_and_deduplicated() {
+        let p = checked(
+            "fn f() { let a = std.chain.lock(\"zeta\"); let b = std.chain.lock(\"alpha\"); \
+             let c = std.chain.lock(\"alpha\"); let d = std.chain.lock(\"beta\"); }",
+        );
+        assert_eq!(
+            p.resource_keys.iter().cloned().collect::<Vec<_>>(),
+            vec!["alpha".to_string(), "beta".to_string(), "zeta".to_string()]
+        );
+        let dynamic = checked("fn g() { let k = \"dynamic\"; let h = std.chain.lock(k); }");
+        assert!(dynamic.resource_keys.is_empty(), "a bound method name is not a literal key: {:?}", dynamic.resource_keys);
+        // Nothing else named `lock` (or a different std member) is a resource declaration.
+        let unrelated = checked("fn h() { let a = std.chain.id(); let b = std.fs.exists(\"db\"); }");
+        assert!(unrelated.resource_keys.is_empty(), "{:?}", unrelated.resource_keys);
+    }
+
     #[test]
     fn type_alias_and_static_dyn_types_are_validated_after_trait_registration() {
         // TypeAlias — unknown trait and non-object-safe trait both rejected, alias pruned.

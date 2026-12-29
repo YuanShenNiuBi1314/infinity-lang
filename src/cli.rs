@@ -1348,7 +1348,10 @@ fn build_c(l: &Loaded, prog: &sema::Program, rest: &[String], cmd: &str) -> i32 
         }
     };
     let bid = compute_build_id(l, &plan, &triple);
-    let bytes = match stage9(l, &hc, &out, &plan, target, &triple, &stem, &work, bid, unreproducible) {
+    // F70 (§11.2): keys were collected only from calls that passed stage [4]; the BTreeSet order
+    // is bytewise and already deduplicated.
+    let resource_keys: Vec<String> = prog.resource_keys.iter().cloned().collect();
+    let bytes = match stage9(l, &hc, &out, &plan, target, &triple, &stem, &work, &resource_keys, bid, unreproducible) {
         Ok(b) => b,
         Err(m) => {
             eprintln!("error: 阶段 [9] 失败：{m}");
@@ -1396,8 +1399,8 @@ fn build_c(l: &Loaded, prog: &sema::Program, rest: &[String], cmd: &str) -> i32 
         plan.runtime_dir.display()
     );
     if rest.contains(&"--verify-reproducible".to_string()) {
-        let a = stage9(l, &hc, &out, &plan, target, &triple, &stem, &work.join("verify-a"), bid, unreproducible);
-        let b = stage9(l, &hc, &out, &plan, target, &triple, &stem, &work.join("verify-b"), bid, unreproducible);
+        let a = stage9(l, &hc, &out, &plan, target, &triple, &stem, &work.join("verify-a"), &resource_keys, bid, unreproducible);
+        let b = stage9(l, &hc, &out, &plan, target, &triple, &stem, &work.join("verify-b"), &resource_keys, bid, unreproducible);
         let (a, b) = match (a, b) {
             (Ok(a), Ok(b)) => (a, b),
             (Err(e), _) | (_, Err(e)) => {
@@ -1619,6 +1622,7 @@ fn stage9(
     triple: &str,
     stem: &str,
     work: &Path,
+    resource_keys: &[String],
     build_id: [u8; 32],
     unreproducible: bool,
 ) -> Result<Vec<u8>, String> {
@@ -1763,10 +1767,8 @@ fn stage9(
         events,
         nodes,
         sums,
-        // Nothing to collect yet: `std.chain.lock("db")` does not resolve from INFY source
-        // (stage [4] answers `E-0101 · 未声明的标识符 std`, so no build reaches here with a key).
-        // Registering that blocker is F70; inventing a table the front end cannot fill is not.
-        resource_keys: Vec::new(),
+        // F70: literals accepted by stage [4] for `std.chain.lock(…)`, bytewise sorted + deduped.
+        resource_keys: resource_keys.to_vec(),
         env_offsets,
         entry,
     };
@@ -4866,6 +4868,66 @@ fn main() { }
         // 拒绝发生在取 module 根之前还是之后都不影响结论，但 `--derive` 的值绝不能当路径：
         // 同一条命令不带 `--derive` 时是 exit 0。
         assert_eq!(run(&argv(&["expand", &p])), exit::OK, "去掉 `--derive` 后同一个目录要能用");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F70 + F72 end to end with the real host compiler: a module using an aliased `std/fs` import,
+    /// `read_to_str` (success via match), `exists`, `mkdir_p`, `chain.id/node_idx` and two locks
+    /// (plus two dormant functions reusing `alpha` to prove stage [4] dedups) must check, build,
+    /// run with exit 0, create its directory, and carry sorted `ResourceKeys` in the artifact.
+    /// The early `return` in `run()` also pins the cleanup-deque fix (the fall-through path keeps
+    /// `r` and `d` drops in balance instead of double-dropping at runtime).
+    #[test]
+    fn std_native_calls_check_build_run_and_declare_resource_keys() {
+        let dir = scratch_module("cli-f70-f72", "", "");
+        let seed = dir.join("seed.txt");
+        std::fs::write(&seed, b"hello").expect("seed");
+        let made = dir.join("made-dir");
+        let seed_s = seed.to_string_lossy().replace('\\', "/");
+        let made_s = made.to_string_lossy().replace('\\', "/");
+        let src = format!(
+            "#![entry_chain = \"Main\"]\n\npackage embed\n\nimport \"std/fs\" as fs;\n\n\
+             chain Main {{\n    run();\n}}\n\n\
+             fn dormant_a() -> u32 {{\n    let g1 = std.chain.lock(\"alpha\");\n    0u32\n}}\n\n\
+             fn dormant_b() -> u32 {{\n    let g2 = std.chain.lock(\"alpha\");\n    0u32\n}}\n\n\
+             fn run() -> u32 {{\n\
+             \x20   let r = std.fs.read_to_str(\"{seed_s}\");\n\
+             \x20   let id = std.chain.id();\n\
+             \x20   let n = std.chain.node_idx();\n\
+             \x20   let e = fs.exists(\"{seed_s}\");\n\
+             \x20   if ((!e)) {{\n        let z: u32 = 0u32;\n        return 1u32 / z;\n    }}\n\
+             \x20   let g = std.chain.lock(\"zeta\");\n\
+             \x20   let g2 = std.chain.lock(\"beta\");\n\
+             \x20   let d = fs.mkdir_p(\"{made_s}\");\n\
+             \x20   match (r) {{\n        Ok(_) => id + n,\n        Err(_) => {{\n            let z: u32 = 0u32;\n            1u32 / z\n        }}\n    }}\n}}\n"
+        );
+        std::fs::write(dir.join("core").join("embed").join("mod.infy"), src).expect("source");
+        let p = dir.to_string_lossy().to_string();
+        let (l, prog, _summary, code) = frontend(&[p.clone()], &[], &Scope::default()).expect("frontend");
+        assert_eq!(code, exit::OK, "fixture must check clean");
+        assert_eq!(
+            prog.resource_keys.iter().cloned().collect::<Vec<_>>(),
+            vec!["alpha".to_string(), "beta".to_string(), "zeta".to_string()],
+            "stage [4] resource keys must be sorted and deduplicated"
+        );
+        let cfile = dir.join("f70f72.c");
+        let rest = vec!["--out".to_string(), cfile.to_string_lossy().into_owned()];
+        assert_eq!(build_c(&l, &prog, &rest, "infy build"), exit::OK, "build must succeed");
+        let ctext = std::fs::read_to_string(&cfile).expect("generated C");
+        for sym in ["infy_fs_read_all", "infy_current_chain", "infy_current_node", "infy_lock_acquire", "infy_fs_exists", "infy_fs_mkdir_p"] {
+            assert!(ctext.contains(sym), "generated C missing {sym}");
+        }
+        let exe = cfile.parent().expect("artifact dir").join(host_file_name("embed", &host_triple()));
+        let bytes = std::fs::read(&exe).expect("artifact exists");
+        let a = artifact::read(&bytes, crate::VERSION.ifabi).expect("artifact parses");
+        assert_eq!(a.resource_keys(), vec!["alpha".to_string(), "beta".to_string(), "zeta".to_string()]);
+        let meta = artifact::dump_info(&a);
+        assert!(meta.contains("n_resource_keys    3"), "{meta}");
+        assert!(meta.contains("resource_keys[0]   alpha"), "{meta}");
+        assert!(meta.contains("resource_keys[2]   zeta"), "{meta}");
+        let out = std::process::Command::new(&exe).output().expect("run artifact");
+        assert_eq!(out.status.code(), Some(0), "artifact stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(made.is_dir(), "std.fs.mkdir_p must have created {}", made.display());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

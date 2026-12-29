@@ -943,6 +943,11 @@ pub fn dump_info(a: &Artifact) -> String {
     line("n_nodes", m.n_nodes.to_string());
     line("n_ifbc_modules", m.n_ifbc_modules.to_string());
     line("n_resource_keys", m.n_resource_keys.to_string());
+    // F70 (§11.2): print the declared resource strings themselves, not only their count — the
+    // runtime compares `std.chain.lock` against these exact bytes.
+    for (i, key) in a.resource_keys().iter().enumerate() {
+        line(&format!("resource_keys[{i}]"), key.clone());
+    }
     // §11.2: `infy artifact info` shows the whole `EnvOffsets` table — the §4.6 offsets are the
     // reason the runtime can refuse a host snapshot (§11.3 step 3), so they are not a debug detail.
     let env = a.env_offsets();

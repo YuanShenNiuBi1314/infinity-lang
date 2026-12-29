@@ -3945,11 +3945,16 @@ int infy_process_exec(const char* cmd, const char* const* argv, uint32_t n_argv,
     free(av);
     close(op[1]); close(ep[1]);
     uint64_t deadline = timeout_ms ? (infy_monotonic_ms() + timeout_ms) : 0;
-    for (;;) {
+    int op_open = 1, ep_open = 1, timed_out = 0;
+    /* A pipe reports readable forever once its write end is closed; treating that read(0) as
+     * "more data" spins at 100% CPU and never reaches waitpid. Drop each fd at EOF and stop when
+     * both are closed, on timeout, or on a hard select/read error. */
+    while (op_open || ep_open) {
         fd_set rs;
         FD_ZERO(&rs);
-        FD_SET(op[0], &rs);
-        FD_SET(ep[0], &rs);
+        int maxfd = -1;
+        if (op_open) { FD_SET(op[0], &rs); if (op[0] > maxfd) maxfd = op[0]; }
+        if (ep_open) { FD_SET(ep[0], &rs); if (ep[0] > maxfd) maxfd = ep[0]; }
         struct timeval tv, *ptv = 0;
         if (deadline) {
             uint64_t now = infy_monotonic_ms();
@@ -3957,22 +3962,29 @@ int infy_process_exec(const char* cmd, const char* const* argv, uint32_t n_argv,
             tv.tv_sec = (long)(left / 1000u); tv.tv_usec = (long)((left % 1000u) * 1000u);
             ptv = &tv;
         }
-        int r = select(op[0] > ep[0] ? op[0] + 1 : ep[0] + 1, &rs, 0, 0, ptv);
-        if (r <= 0) break;                     /* timeout or error: stop reading, reap below */
-        if (FD_ISSET(op[0], &rs)) {
+        int r = select(maxfd + 1, &rs, 0, 0, ptv);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) { timed_out = 1; break; }
+        if (op_open && FD_ISSET(op[0], &rs)) {
             uint8_t b[4096]; ssize_t k = read(op[0], b, sizeof b);
             if (k > 0) infy_string_push_str(&out->stdout_bytes, (InfyStr){ b, (uint64_t)k });
+            else if (k == 0 || errno != EINTR) { close(op[0]); op_open = 0; }
         }
-        if (FD_ISSET(ep[0], &rs)) {
+        if (ep_open && FD_ISSET(ep[0], &rs)) {
             uint8_t b[4096]; ssize_t k = read(ep[0], b, sizeof b);
             if (k > 0) infy_string_push_str(&out->stderr_bytes, (InfyStr){ b, (uint64_t)k });
+            else if (k == 0 || errno != EINTR) { close(ep[0]); ep_open = 0; }
         }
     }
+    if (op_open) close(op[0]);
+    if (ep_open) close(ep[0]);
+    if (timed_out) kill(pid, SIGKILL);
     int st = 0;
     if (waitpid(pid, &st, 0) < 0) st = -1;
-    out->code = WIFEXITED(st) ? (int32_t)WEXITSTATUS(st) : -1;
-    close(op[0]); close(ep[0]);
-    if (!WIFEXITED(st) && !WIFSIGNALED(st)) { kill(pid, SIGKILL); }
+    out->code = (!timed_out && WIFEXITED(st)) ? (int32_t)WEXITSTATUS(st) : -1;
     return 0;
 #endif
 }

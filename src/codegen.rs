@@ -312,6 +312,8 @@ struct Cg<'a> {
     diverging: bool,
     /// The package whose item is being emitted, for §5.3's caller-first name resolution.
     cur_package: String,
+    /// Source file of the item being emitted, for F72 `std` alias resolution (`std_ns`).
+    cur_file: FileId,
     buf: String,
     depth: usize,
 }
@@ -429,6 +431,7 @@ impl<'a> Cg<'a> {
             ret_ty: None,
             diverging: false,
             cur_package: String::new(),
+            cur_file: 0,
             buf: String::new(),
             depth: 0,
         }
@@ -521,6 +524,7 @@ impl<'a> Cg<'a> {
             }
             Ty::Option { inner } => self.needs_drop(inner)?,
             Ty::Result { ok, err } => self.needs_drop(ok)? || self.needs_drop(err)?,
+            Ty::Named(n) | Ty::Adt(n) if n == "IoErr" || n == "Guard" || n == "File" || n == "ExecResult" => true,
             Ty::Named(n) | Ty::Adt(n) => match self.adt.get(n) {
                 Some((_, i)) => match &self.hir.items[*i] {
                     HirItem::Struct(s) => {
@@ -577,10 +581,35 @@ impl<'a> Cg<'a> {
                     "infy_free(p);".to_string()
                 }
             }
+            Ty::Option { inner } => {
+                let mut out = String::new();
+                if self.needs_drop(inner)? {
+                    let sh = self.drop_shim(inner)?;
+                    out.push_str(&format!("if (p->some != 0u) {{ {sh}(&p->val); }}"));
+                }
+                out
+            }
+            Ty::Result { ok, err } => {
+                let mut out = String::new();
+                if self.needs_drop(ok)? {
+                    let sh = self.drop_shim(ok)?;
+                    out.push_str(&format!("if (p->is_ok != 0u) {{ {sh}(&p->ok); }}"));
+                }
+                if self.needs_drop(err)? {
+                    let sh = self.drop_shim(err)?;
+                    out.push_str(&format!("if (p->is_ok == 0u) {{ {sh}(&p->err); }}"));
+                }
+                out
+            }
+            Ty::Named(n) if n == "IoErr" => "infy_string_drop(&p->message);".to_string(),
+            Ty::Named(n) if n == "Guard" => "infy_lock_release(*p);".to_string(),
+            Ty::Named(n) if n == "File" => "infy_fs_close(p);".to_string(),
+            Ty::Named(n) if n == "ExecResult" => {
+                "infy_string_drop(&p->stdout_bytes); infy_string_drop(&p->stderr_bytes);".to_string()
+            }
             Ty::Named(n) | Ty::Adt(n) => {
                 let i = self.adt_get(n)?.1;
-                let mut out = String::from("infy_t* p = (infy_t*)obj; (void)p;");
-                out = out.replace("infy_t", &cty);
+                let mut out = String::new();
                 match &self.hir.items[i] {
                     HirItem::Struct(s) => {
                         for f in &s.fields {
@@ -652,6 +681,13 @@ impl<'a> Cg<'a> {
             Ty::Unit => "InfyUnit".to_string(),
             Ty::Str => "InfyStr".to_string(),
             Ty::String => "InfyString".to_string(),
+            Ty::Named(n) | Ty::Adt(n) if n == "IoErr" => "InfyIoErr".to_string(),
+            Ty::Named(n) | Ty::Adt(n) if n == "Guard" => "uint64_t".to_string(),
+            Ty::Named(n) | Ty::Adt(n) if n == "UnixTs" => "int64_t".to_string(),
+            Ty::Named(n) | Ty::Adt(n) if n == "HostErr" => "int8_t".to_string(),
+            Ty::Named(n) | Ty::Adt(n) if n == "File" => "InfyFileHandle".to_string(),
+            Ty::Named(n) | Ty::Adt(n) if n == "ExecResult" => "InfyExecResult".to_string(),
+            Ty::Named(n) | Ty::Adt(n) if n == "MemStats" => "InfyMemStats".to_string(),
             Ty::Named(n) | Ty::Adt(n) => {
                 let (sym, idx) = self.adt_get(n)?;
                 if self.types.get(&sym).map(|t| t.def.is_none()).unwrap_or(true) {
@@ -1209,6 +1245,14 @@ impl<'a> Cg<'a> {
         }
         if !self.shims.is_empty() {
             out.push_str("\n/* ---- drop shims (§4.7.4: the order is emitted, not inferred) ---- */\n");
+            // A composite shim calls its children by name. Declare every shim first: the map is
+            // ordered by symbol, not by dependency (Result<String, IoErr> sorts before String),
+            // so definitions alone would hit an implicit declaration in C11.
+            for (name, s) in &self.shims {
+                if !s.is_empty() {
+                    out.push_str(&format!("static void {name}(void* obj);\n"));
+                }
+            }
             for (_, s) in &self.shims {
                 if !s.is_empty() {
                     out.push_str(s);
@@ -1378,6 +1422,7 @@ impl<'a> Cg<'a> {
             self.ret_ty = f.ret.as_ref().map(|(t, _)| t.clone());
             self.diverging = f.diverges;
             self.cur_package = f.package.clone();
+            self.cur_file = f.file;
             self.block_body(body, f.ret.as_ref().map(|(t, _)| t.clone()).as_ref(), true)?;
             self.depth = 0;
             self.b("}");
@@ -1542,20 +1587,18 @@ impl<'a> Cg<'a> {
         self.pops.pop();
     }
 
-    /// A `return` exits every open scope first, innermost first (§4.7.4). The scope stack keeps its
-    /// shape so dead code after the `return` still compiles.
+    /// A `return` exits every open scope first, innermost first (§4.7.4). Emission must not clear
+    /// the compile-time deque: an early `return` inside an `if`/`match` arm is one path, while the
+    /// fall-through path still reaches every binding already registered (clearing here made the
+    /// normal path pop fewer entries than it pushed, leaving the bottom value on the runtime
+    /// cleanup stack to be dropped twice). Snapshot, emit, keep the deque intact.
     fn drain_pops(&mut self) {
-        let all = std::mem::take(&mut self.pops);
-        let mut kept = Vec::with_capacity(all.len());
-        for mut p in all.into_iter().rev() {
-            let entries = std::mem::take(&mut p);
-            kept.push(p);
-            for s in entries.into_iter().flatten() {
+        let snapshot = self.pops.clone();
+        for p in snapshot.into_iter().rev() {
+            for s in p.into_iter().flatten() {
                 self.b(&s);
             }
         }
-        kept.reverse();
-        self.pops = kept;
     }
 
     // ------------------------------------------------------------------ statements
@@ -1582,7 +1625,13 @@ impl<'a> Cg<'a> {
                     }
                 }
                 let v = self.expr(expr, None)?;
-                self.b(&format!("(void){};", v.text));
+                if matches!(&v.ty, Ty::Named(n) if n == "Guard") {
+                    // A discarded `std.chain.lock(…)` value still has to unlock before the next
+                    // statement; the drop-bearing binding path uses the Guard shim instead.
+                    self.b(&format!("infy_lock_release({});", v.text));
+                } else {
+                    self.b(&format!("(void){};", v.text));
+                }
                 for l in linkage {
                     self.linkage(l)?;
                 }
@@ -1958,6 +2007,7 @@ impl<'a> Cg<'a> {
             self.ret_ty = None;
             self.diverging = false;
             self.cur_package = c.package.clone();
+            self.cur_file = c.file;
             self.cur_node_idx = Some(k as u32);
             for s in stmts {
                 self.stmt(s)?;
@@ -3181,6 +3231,386 @@ impl<'a> Cg<'a> {
 
     /// Container methods with a real entry point in `infy_rt.h`. Anything outside this closed set
     /// is refused by name — §4.14's automatic reference ladder is not reproduced here.
+    /// F72 (§10): the std package name an expression denotes, mirroring `sema::std_pkg_of_recv`
+    /// but reading the file recorded on the HIR item. An `import "std/fs" as fs` alias resolves
+    /// through `prog.std_ns`; explicit `std.<pkg>` needs no import at all.
+    fn std_pkg_of_recv(&self, recv: &Expr) -> Option<String> {
+        match &recv.kind {
+            ExprKind::Ident(n) if n == "std" => Some("std".to_string()),
+            ExprKind::Ident(n) => {
+                if self.lookup(n).is_some() {
+                    None
+                } else {
+                    self.prog.std_ns.get(&(self.cur_file, n.clone())).cloned()
+                }
+            }
+            ExprKind::Field { base, name: FieldName::Named(pkg) } => {
+                if matches!(&base.kind, ExprKind::Ident(b) if b == "std") {
+                    Some(pkg.clone())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Match call arguments to the named positions of a §10 signature (positional first, then
+    /// named; missing/duplicate/extra is refused rather than guessed).
+    fn std_args<'b>(
+        &self,
+        sig: &crate::stdlib::StdSig,
+        args: &'b [crate::ast::CallArg],
+        item: &str,
+    ) -> Result<Vec<&'b Expr>, CgError> {
+        let mut slots: Vec<Option<&'b Expr>> = vec![None; sig.params.len()];
+        let mut next = 0usize;
+        for a in args {
+            let idx = match &a.name {
+                Some(nm) => sig
+                    .params
+                    .iter()
+                    .position(|p| !p.name.is_empty() && p.name == *nm)
+                    .ok_or_else(|| {
+                        CgError::new("§10", format!("codegen: `{item}` 没有名为 `{nm}` 的形参"))
+                    })?,
+                None => {
+                    let i = next;
+                    next += 1;
+                    if i >= slots.len() {
+                        return Err(CgError::new(
+                            "§10",
+                            format!("codegen: `{item}` 的位置实参多于签名形参"),
+                        ));
+                    }
+                    i
+                }
+            };
+            if slots[idx].is_some() {
+                return Err(CgError::new(
+                    "§10",
+                    format!("codegen: `{item}` 的同一形参被传了两次"),
+                ));
+            }
+            slots[idx] = Some(&a.expr);
+        }
+        slots
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                v.ok_or_else(|| {
+                    CgError::new(
+                        "§10",
+                        format!(
+                            "codegen: `{item}` 缺少第 {} 个形参 `{}`",
+                            i + 1,
+                            sig.params[i].name
+                        ),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Lower one `str`-shaped std argument to a C `InfyStr` expression. Literal `Ty::Str` is the
+    /// common case; `String` uses the runtime borrow accessor and `&str` dereferences.
+    fn std_str_arg(&mut self, e: &Expr) -> Result<String, CgError> {
+        let v = self.expr(e, None)?;
+        match &v.ty {
+            Ty::Str => Ok(v.text),
+            Ty::Ref { inner, .. } | Ty::Ptr { inner, .. } if matches!(**inner, Ty::Str) => {
+                Ok(format!("*({})", v.text))
+            }
+            Ty::String => Ok(format!("infy_string_as_str(&{})", v.text)),
+            other => Err(CgError::new(
+                "§10",
+                format!("codegen: 该 std 形参需要 `str`/`String`，实际是 {}", other.text()),
+            )),
+        }
+    }
+
+    /// Convert a std `str` argument to an owned C string with `infy_to_cstr` (which enforces the
+    /// NUL ban with §12.4 location info). The caller emits `infy_free` after the native call.
+    fn std_cstr_arg(&mut self, e: &Expr) -> Result<String, CgError> {
+        let s = self.std_str_arg(e)?;
+        let c = self.fresh("cstr");
+        let loc = self.loc();
+        self.b(&format!("char* {c} = infy_to_cstr({s}, {loc});"));
+        Ok(c)
+    }
+
+    /// Lower a `&[u8]` std argument to `(pointer, byte length)` C expressions. Array literals are
+    /// materialised as a local `uint8_t` array (their C type is an array declarator, not a value);
+    /// slices/`str`/`String` expose runtime fat pointers (`InfySlice` / `InfyStr`).
+    fn std_bytes_arg(&mut self, e: &Expr) -> Result<(String, String), CgError> {
+        if let ExprKind::Array(items) = &e.kind {
+            let mut parts = Vec::new();
+            for it in items {
+                let v = self.expr(it, Some(&Ty::Prim(Prim::U8)))?;
+                parts.push(v.text);
+            }
+            let arr = self.fresh("bytes");
+            self.b(&format!("uint8_t {arr}[{}] = {{ {} }};", items.len(), parts.join(", ")));
+            return Ok((arr.clone(), format!("{}u", items.len())));
+        }
+        let v = self.expr(e, None)?;
+        match &v.ty {
+            Ty::Slice { .. } | Ty::Ref { inner: _, .. } if matches!(self.base_ty(&v.ty), Ty::Slice { .. }) => {
+                let sl = self.fresh("slice");
+                let text = match &v.ty {
+                    Ty::Ref { .. } => format!("*({})", v.text),
+                    _ => v.text.clone(),
+                };
+                self.b(&format!("InfySlice {sl} = {text};"));
+                Ok((format!("(const void*){sl}.ptr"), format!("{sl}.len")))
+            }
+            Ty::Str | Ty::String => {
+                let s = self.std_str_arg(e)?;
+                let bs = self.fresh("bs");
+                self.b(&format!("InfyStr {bs} = {s};"));
+                Ok((format!("(const void*){bs}.ptr"), format!("{bs}.len")))
+            }
+            other => Err(CgError::new(
+                "§10.3",
+                format!("codegen: `std.fs.write_file` 的内容实参需要数组字面量/切片/字符串，实际是 {}", other.text()),
+            )),
+        }
+    }
+
+    /// Stage [8] for the F72 subset of the §10 native table. Each arm maps the §10 row to its
+    /// `infy_rt.h` entry with explicit argument/result marshalling. A bound row outside this list
+    /// is refused by name — never emitted as a guessed or no-op call.
+    fn std_call(
+        &mut self,
+        pkg: &str,
+        name: &str,
+        args: &[crate::ast::CallArg],
+    ) -> Result<Val, CgError> {
+        let item_name = format!("std.{pkg}.{name}");
+        let item = crate::stdlib::member(pkg, name).ok_or_else(|| {
+            CgError::new("§10", format!("codegen: `{item_name}` 不在 §10 的 std 表里"))
+        })?;
+        let sig = crate::stdlib::fn_sig(item).ok_or_else(|| {
+            CgError::new(
+                "§10",
+                format!("codegen: `{item_name}` 的签名行不是可调用的 `f(…) -> T` 形态（D-61）"),
+            )
+        })?;
+        let a = self.std_args(&sig, args, &item_name)?;
+        match (pkg, name) {
+            ("chain", "id") => Ok(Val::of(Ty::Prim(Prim::U32), "infy_current_chain()".to_string())),
+            ("chain", "node_idx") => Ok(Val::of(Ty::Prim(Prim::U32), "infy_current_node()".to_string())),
+            ("chain", "yield_now") => {
+                self.b("infy_yield_now();");
+                Ok(Val::of(Ty::Unit, "(InfyUnit){0}".to_string()))
+            }
+            ("chain", "lock") => {
+                // F70: the literal is what stage [4] put into `Content.resource_keys`; a dynamic
+                // key cannot be declared in the container and must not silently bypass the table.
+                if !matches!(&a[0].kind, ExprKind::Lit(Lit::Str(_)) | ExprKind::Lit(Lit::Cord(_))) {
+                    return Err(CgError::new(
+                        "§11.2 / §10.1",
+                        "codegen: `std.chain.lock` 的资源名必须是字符串字面量（F70 的 ResourceKeys 声明只收字面量；动态键无法进入 .inf meta）",
+                    ));
+                }
+                let c = self.std_cstr_arg(a[0])?;
+                let g = self.fresh("guard");
+                let loc = self.loc();
+                self.b(&format!("uint64_t {g} = infy_lock_acquire({c}, {loc});"));
+                self.b(&format!("infy_free({c});"));
+                Ok(Val::of(Ty::Named("Guard".to_string()), g))
+            }
+            ("env", "tick") => Ok(Val::of(Ty::Prim(Prim::U64), "infy_monotonic_ms()".to_string())),
+            ("fs", "exists") => {
+                let c = self.std_cstr_arg(a[0])?;
+                let b = self.fresh("exists");
+                self.b(&format!("InfyBool {b} = (InfyBool)(infy_fs_exists({c}) != 0);"));
+                self.b(&format!("infy_free({c});"));
+                Ok(Val::of(Ty::Bool, b))
+            }
+            ("fs", "read_to_str") => {
+                let res_ty = Ty::Result {
+                    ok: Box::new(Ty::String),
+                    err: Box::new(Ty::Named("IoErr".to_string())),
+                };
+                let cty = self.c_ty_isolated(&res_ty)?;
+                let c = self.std_cstr_arg(a[0])?;
+                let buf = self.fresh("rbuf");
+                let len = self.fresh("rlen");
+                let rc = self.fresh("rrc");
+                let res = self.fresh("read");
+                self.b(&format!("{cty} {res} = {{0}};"));
+                self.b(&format!("uint8_t* {buf} = 0; uint64_t {len} = 0;"));
+                self.b(&format!(
+                    "int {rc} = infy_fs_read_all({c}, &{buf}, &{len}, &{res}.err);"
+                ));
+                self.b(&format!("infy_free({c});"));
+                self.b(&format!(
+                    "if ({rc} == 0) {{ {res}.ok.ptr = {buf}; {res}.ok.len = {len}; {res}.ok.cap = {len}; {res}.is_ok = 1u; }}"
+                ));
+                Ok(Val::of(res_ty, res))
+            }
+            ("fs", "mkdir_p") => {
+                let res_ty = Ty::Result {
+                    ok: Box::new(Ty::Unit),
+                    err: Box::new(Ty::Named("IoErr".to_string())),
+                };
+                let cty = self.c_ty_isolated(&res_ty)?;
+                let c = self.std_cstr_arg(a[0])?;
+                let res = self.fresh("mkdir");
+                self.b(&format!("{cty} {res} = {{0}};"));
+                self.b(&format!(
+                    "if (infy_fs_mkdir_p({c}, &{res}.err) == 0) {{ {res}.ok = (InfyUnit){{0}}; {res}.is_ok = 1u; }}"
+                ));
+                self.b(&format!("infy_free({c});"));
+                Ok(Val::of(res_ty, res))
+            }
+            ("fs", "write_file") => {
+                let res_ty = Ty::Result {
+                    ok: Box::new(Ty::Unit),
+                    err: Box::new(Ty::Named("IoErr".to_string())),
+                };
+                let cty = self.c_ty_isolated(&res_ty)?;
+                let c = self.std_cstr_arg(a[0])?;
+                let (ptr, len) = self.std_bytes_arg(a[1])?;
+                let res = self.fresh("write");
+                self.b(&format!("{cty} {res} = {{0}};"));
+                self.b(&format!(
+                    "if (infy_fs_write_all({c}, (const uint8_t*)({ptr}), {len}, &{res}.err) == 0) {{ {res}.ok = (InfyUnit){{0}}; {res}.is_ok = 1u; }}"
+                ));
+                self.b(&format!("infy_free({c});"));
+                Ok(Val::of(res_ty, res))
+            }
+            ("host", "set") => {
+                let res_ty = Ty::Result {
+                    ok: Box::new(Ty::Unit),
+                    err: Box::new(Ty::Named("HostErr".to_string())),
+                };
+                let cty = self.c_ty_isolated(&res_ty)?;
+                let key = self.std_str_arg(a[0])?;
+                let val = self.std_str_arg(a[1])?;
+                let rc = self.fresh("hset");
+                let res = self.fresh("hsetres");
+                self.b(&format!("{cty} {res} = {{0}};"));
+                self.b(&format!("int8_t {rc} = infy_host_set({key}, {val});"));
+                self.b(&format!(
+                    "if ({rc} == 0) {{ {res}.ok = (InfyUnit){{0}}; {res}.is_ok = 1u; }} else {{ {res}.err = {rc}; }}"
+                ));
+                Ok(Val::of(res_ty, res))
+            }
+            ("fs", "open") => {
+                let res_ty = Ty::Result {
+                    ok: Box::new(Ty::Named("File".to_string())),
+                    err: Box::new(Ty::Named("IoErr".to_string())),
+                };
+                let cty = self.c_ty_isolated(&res_ty)?;
+                let c = self.std_cstr_arg(a[0])?;
+                let m = self.std_cstr_arg(a[1])?;
+                let res = self.fresh("open");
+                self.b(&format!("{cty} {res} = {{0}};"));
+                self.b(&format!(
+                    "if (infy_fs_open({c}, {m}, &{res}.ok, &{res}.err) == 0) {{ {res}.is_ok = 1u; }}"
+                ));
+                self.b(&format!("infy_free({c}); infy_free({m});"));
+                Ok(Val::of(res_ty, res))
+            }
+            ("process", "exec") => {
+                let res_ty = Ty::Result {
+                    ok: Box::new(Ty::Named("ExecResult".to_string())),
+                    err: Box::new(Ty::Named("IoErr".to_string())),
+                };
+                let cty = self.c_ty_isolated(&res_ty)?;
+                let cmd = self.std_cstr_arg(a[0])?;
+                let mut frees = vec![cmd.clone()];
+                let mut argv_parts = Vec::new();
+                match &a[1].kind {
+                    ExprKind::Array(items) => {
+                        for it in items {
+                            let c = self.std_cstr_arg(it)?;
+                            frees.push(c.clone());
+                            argv_parts.push(c);
+                        }
+                    }
+                    _ => {
+                        return Err(CgError::new(
+                            "§10.5",
+                            "codegen: `std.process.exec` 的 args 实参必须是字符串数组字面量（F72 当前只发射字面量参数）".to_string(),
+                        ));
+                    }
+                }
+                let n = argv_parts.len();
+                let argv = self.fresh("argv");
+                if n == 0 {
+                    self.b(&format!("const char* {argv}[1] = {{ 0 }};"));
+                } else {
+                    self.b(&format!("const char* {argv}[{n}] = {{ {} }};", argv_parts.join(", ")));
+                }
+                let timeout = self.expr(a[2], Some(&Ty::Prim(Prim::U32)))?;
+                let out = self.fresh("execout");
+                let res = self.fresh("exec");
+                let rc = self.fresh("erc");
+                self.b(&format!("InfyExecResult {out} = {{0}};"));
+                self.b(&format!("{cty} {res} = {{0}};"));
+                self.b(&format!(
+                    "int {rc} = infy_process_exec({cmd}, (const char* const*){argv}, {n}u, {}, &{out}, &{res}.err);",
+                    timeout.text
+                ));
+                self.b(&format!(
+                    "if ({rc} == 0) {{ {res}.ok = {out}; {res}.is_ok = 1u; }}"
+                ));
+                self.b(&frees.iter().map(|c| format!("infy_free({c});")).collect::<Vec<_>>().join(" "));
+                Ok(Val::of(res_ty, res))
+            }
+            ("rt", "mem_stats") => {
+                let ty = Ty::Named("MemStats".to_string());
+                let cty = self.c_ty_isolated(&ty)?;
+                let m = self.fresh("mem");
+                self.b(&format!("{cty} {m} = infy_mem_stats();"));
+                Ok(Val::of(ty, m))
+            }
+            ("time", "now") => Ok(Val::of(
+                Ty::Named("UnixTs".to_string()),
+                "(int64_t)infy_unix_seconds()".to_string(),
+            )),
+            ("host", "query") => {
+                let opt_ty = Ty::Option { inner: Box::new(Ty::Prim(Prim::I64)) };
+                let cty = self.c_ty_isolated(&opt_ty)?;
+                let key = self.std_str_arg(a[0])?;
+                let q = self.fresh("hq");
+                let ok = self.fresh("hqok");
+                let res = self.fresh("hopt");
+                self.b(&format!("{cty} {res} = {{0}};"));
+                self.b(&format!("int64_t {q} = 0;"));
+                self.b(&format!("uint8_t {ok} = infy_host_query({key}, &{q});"));
+                self.b(&format!(
+                    "if ({ok}) {{ {res}.val = {q}; {res}.some = 1u; }}"
+                ));
+                Ok(Val::of(opt_ty, res))
+            }
+            ("host", "query_str") => {
+                let opt_ty = Ty::Option { inner: Box::new(Ty::String) };
+                let cty = self.c_ty_isolated(&opt_ty)?;
+                let key = self.std_str_arg(a[0])?;
+                let s = self.fresh("hqs");
+                let ok = self.fresh("hqsok");
+                let res = self.fresh("hqsopt");
+                self.b(&format!("{cty} {res} = {{0}};"));
+                self.b(&format!("InfyString {s} = {{0}};"));
+                self.b(&format!("uint8_t {ok} = infy_host_query_str({key}, &{s});"));
+                self.b(&format!(
+                    "if ({ok}) {{ {res}.val = {s}; {res}.some = 1u; }}"
+                ));
+                Ok(Val::of(opt_ty, res))
+            }
+            _ => Err(CgError::new(
+                "§10 / F72",
+                format!(
+                    "codegen: `{item_name}` 已在阶段 [4] 绑定，但阶段 [8] 尚未发射它的原生调用（F72 已落地：chain.id/node_idx/lock/yield_now、env.tick、fs.exists/read_to_str/write_file/mkdir_p/open、process.exec、host.query/query_str/set、rt.mem_stats、time.now）"
+                ),
+            )),
+        }
+    }
+
     fn method(
         &mut self,
         recv: &Expr,
@@ -3188,6 +3618,9 @@ impl<'a> Cg<'a> {
         args: &[crate::ast::CallArg],
         want: Option<&Ty>,
     ) -> Result<Val, CgError> {
+        if let Some(pkg) = self.std_pkg_of_recv(recv) {
+            return self.std_call(&pkg, name, args);
+        }
         let r = self.expr(recv, None)?;
         let base = self.base_ty(&r.ty);
         match name {
@@ -5517,5 +5950,115 @@ mod tests {
         // §2 of the ABI doc: one symbol per item, package path mangled.
         assert!(a.contains("infy_github_com_acme_ci_core_build_describe"), "{a}");
         assert!(!a.contains("::"), "C text must not carry INFY path separators");
+    }
+
+    /// F72 (§10): the stage [8] std-call surface resolves the file's std alias the same way stage
+    /// [4] did and emits each supported §10 row's runtime entry by name. `Result<String, IoErr>`
+    /// gets the frozen runtime layout, and its composite drop shim is declared before its use.
+    #[test]
+    fn std_native_calls_emit_runtime_entries_and_runtime_layouts() {
+        let t = emit_of(
+            "fn f() -> u32 { let r = std.fs.read_to_str(\"seed.txt\"); let g = std.chain.lock(\"db\"); \
+             let e = std.fs.exists(\"seed.txt\"); std.chain.id() }",
+        );
+        for sym in ["infy_fs_read_all", "infy_current_chain", "infy_lock_acquire", "infy_fs_exists"] {
+            assert!(t.contains(sym), "missing {sym} in generated C:\n{t}");
+        }
+        assert!(t.contains("InfyIoErr"), "the runtime IoErr layout must be named without interning user ADTs:\n{t}");
+        assert!(t.contains("sizeof(InfyResult_String__IoErr_) == 72u"), "Result<String, IoErr> layout assertion:\n{t}");
+        assert!(t.contains("infy_drop_IoErr"), "IoErr's message String must have a drop shim:\n{t}");
+        let proto = t.find("static void infy_drop_String(void* obj);").expect("forward declaration of String drop");
+        let def = t.find("static void infy_drop_String(void* obj) {").expect("definition of String drop");
+        assert!(proto < def, "composite drop shims must see every child declaration first:\n{t}");
+        assert!(t.contains("infy_drop_Result_String__IoErr_"), "{t}");
+    }
+
+    /// Unsupported native rows and dynamic lock keys are refused by name in stage [8], never
+    /// emitted as a no-op or guessed call (F72 scope includes only the rows with an exact ABI).
+    #[test]
+    fn std_native_refusals_name_the_item_or_the_literal_requirement() {
+        let errs = emit_try("fn f() -> u32 { let x = std.chain.focus_count(\"Main\"); x }").unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("std.chain.focus_count") && e.contains("尚未发射")), "{errs:?}");
+        let errs = emit_try("fn f() -> u32 { let k = \"db\"; let g = std.chain.lock(k); 0u32 }").unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("std.chain.lock") && e.contains("必须是字符串字面量")), "{errs:?}");
+    }
+
+    /// A `return` inside an early `if` must emit the cleanup pops for *that* path without clearing
+    /// the compile-time deque: the fall-through path still owns every earlier binding and must pop
+    /// them exactly once. Regression: Result<String, IoErr> stayed on the runtime stack and was
+    /// double-dropped after the function returned.
+    #[test]
+    fn early_return_keeps_outer_cleanup_entries_for_the_fallthrough_path() {
+        let t = emit_of(
+            "fn f(x: bool) -> u32 { let a = std.fs.read_to_str(\"a\"); if (x) { return 1; } \
+             let b = std.fs.mkdir_p(\"d\"); 2 }",
+        );
+        assert_eq!(t.matches("infy_cleanup_push(").count(), 2, "two drop-bearing bindings:\n{t}");
+        let tail_at = t.find("infy_fs_mkdir_p(").expect("mkdir_p call");
+        let tail = &t[tail_at..];
+        let before_end = tail.split("return UINT32_C(2);").next().unwrap_or(tail);
+        assert_eq!(
+            before_end.matches("infy_cleanup_pop_run();").count(),
+            2,
+            "the normal path still pops both `a` and `b`:\n{t}"
+        );
+    }
+
+    /// The rest of F72's explicit native surface: byte-slice `write_file` (array literal
+    /// materialised as a local `uint8_t[]`), `host.query/query_str/set`, `time.now` alias layout,
+    /// `chain.yield_now` and `env.tick`. The generated C names every runtime entry and states the
+    /// HostErr result layout instead of treating opaque std return types as user ADTs.
+    #[test]
+    fn remaining_std_native_rows_emit_their_runtime_entries_and_aliases() {
+        let t = emit_of(
+            "fn f() -> i64 { let w = std.fs.write_file(\"w.txt\", [104u8, 105u8, 106u8]); \
+             let hs = std.host.set(\"k\", \"v\"); let q = std.host.query(\"k\"); \
+             let qs = std.host.query_str(\"k\"); std.chain.yield_now(); let tick = std.env.tick(); \
+             let t = std.time.now(); 0i64 }",
+        );
+        for sym in [
+            "infy_fs_write_all",
+            "infy_host_set",
+            "infy_host_query",
+            "infy_host_query_str",
+            "infy_yield_now",
+            "infy_monotonic_ms",
+            "infy_unix_seconds",
+        ] {
+            assert!(t.contains(sym), "missing {sym}:\n{t}");
+        }
+        assert!(t.contains("uint8_t bytes_"), "array literal materialised as bytes:\n{t}");
+        assert!(t.contains("sizeof(InfyResult_____HostErr_) == 3u"), "HostErr Result layout:\n{t}");
+        assert!(t.contains("int64_t t_"), "UnixTs maps to int64_t:\n{t}");
+        assert!(t.contains("infy_host_set(infy_str_of(\"k\"), infy_str_of(\"v\"))"), "{t}");
+    }
+
+    /// F72's handle/process/stats rows: `fs.open` yields `Result<File, IoErr>` with a closing
+    /// File drop shim, `process.exec` lowers an argv literal and frees each temporary C string,
+    /// and `rt.mem_stats` names the runtime `InfyMemStats` layout.
+    #[test]
+    fn file_process_and_mem_stats_rows_emit_layouts_and_drop_shims() {
+        let t = emit_of(
+            "fn f() -> u32 { let f = std.fs.open(\"seed.txt\", \"r\"); \
+             let m = std.rt.mem_stats(); \
+             let e = std.process.exec(\"echo\", [\"hi\", \"there\"], 1000u32); 0u32 }",
+        );
+        for sym in ["infy_fs_open", "infy_process_exec", "infy_mem_stats"] {
+            assert!(t.contains(sym), "missing {sym}:\n{t}");
+        }
+        assert!(t.contains("const char* argv_"), "argv table:\n{t}");
+        assert!(t.contains("(const char* const*)argv_"), "argv cast:\n{t}");
+        assert!(t.contains("sizeof(InfyResult_File__IoErr_) == 80u"), "File Result layout:\n{t}");
+        assert!(
+            t.contains("sizeof(InfyResult_ExecResult__IoErr_) == 104u"),
+            "ExecResult Result layout:\n{t}"
+        );
+        assert!(t.contains("static void infy_drop_File(void* obj)"), "File drop shim:\n{t}");
+        assert!(t.contains("infy_fs_close(p);"), "File drop closes:\n{t}");
+        assert!(
+            t.contains("infy_string_drop(&p->stdout_bytes); infy_string_drop(&p->stderr_bytes);"),
+            "ExecResult drop shim:\n{t}"
+        );
+        assert!(t.contains("InfyMemStats m_"), "MemStats local:\n{t}");
     }
 }
