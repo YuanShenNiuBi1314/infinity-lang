@@ -590,13 +590,23 @@ impl<'a> P<'a> {
         // §4.7.5: `unsafe fn` / `unsafe event` / `unsafe trait`
         let leading_unsafe = self.item_leading_unsafe();
         let t = self.peek().clone();
+        // The lexer already emitted E-0020 for these four reserved-but-unused words; consuming
+        // them here prevents both a duplicate E-0020 and a cascade into top-level syntax errors.
+        if let Kind::Keyword(k) = &t.kind {
+            if matches!(k, Kw::Use | Kw::Mod | Kw::Union | Kw::Linkage) {
+                self.bump();
+                return None;
+            }
+        }
         let kw = match &t.kind {
             Kind::Keyword(k) => *k,
             other => {
                 // §2.4 reserved words used as an identifier, or a stray token.
                 if let Kind::Ident(s) = other {
                     if Kw::is_reserved(s) {
-                        self.err_at(&t, "E-0020", "保留字作标识符".to_string(), s, Some(format!("`{s}` 是保留字（§2.4），改名或按关键字使用")));
+                        // The lexer already emitted E-0020 for reserved-but-unused words
+                        // (`use`/`mod`/`union`/`linkage`). Consume it here so we neither emit a
+                        // second E-0020 nor cascade into a spurious top-level syntax error (F36).
                         self.bump();
                         return None;
                     }
@@ -1159,7 +1169,9 @@ impl<'a> P<'a> {
                 s
             }
             Kind::Keyword(k) => {
-                self.err_at(&t, "E-0020", "保留字作标识符".to_string(), k.text(), Some(format!("`{}` 是保留字（§2.4），请改名", k.text())));
+                if !matches!(k, Kw::Use | Kw::Mod | Kw::Union | Kw::Linkage) {
+                    self.err_at(&t, "E-0020", "保留字作标识符".to_string(), k.text(), Some(format!("`{}` 是保留字（§2.4），请改名", k.text())));
+                }
                 self.bump();
                 k.text().to_string()
             }
@@ -1250,9 +1262,14 @@ impl<'a> P<'a> {
                 s.clone()
             }
             Kind::Keyword(k) => {
-                self.err_at(&name_tok, "E-0020", "保留字作参数名".to_string(), k.text(), Some(format!("`{}` 是保留字（§2.4）", k.text())));
+                if !matches!(k, Kw::Use | Kw::Mod | Kw::Union | Kw::Linkage) {
+                    self.err_at(&name_tok, "E-0020", "保留字作参数名".to_string(), k.text(), Some(format!("`{}` 是保留字（§2.4）", k.text())));
+                }
+                // Keep the parameter shape (`: Ty`) parseable so one bad name does not cascade
+                // into a spurious E-0053 on the closing `)`.
+                let name = k.text().to_string();
                 self.bump();
-                return None;
+                name
             }
             _ => {
                 self.syntax_err(&name_tok, "参数名");
@@ -3326,6 +3343,27 @@ enum E { A = yes }
         // The `;` form stays legal (it is just a terminated statement).
         let (_, codes2) = parse_str("package main\n\nfn f() {\n    @c(name = \"dec\") {\n        int x = 1;\n    };\n    0u32\n}\n");
         assert!(!codes2.iter().any(|c| c == "E-0053"), "{codes2:?}");
+    }
+
+    /// F36: the four reserved-but-unused keywords (`use`, `mod`, `union`, `linkage`) are diagnosed
+    /// once by the lexer. The parser must consume them at every grammar position that accepts an
+    /// identifier (let binding, parameter name, top-level item) without emitting a second E-0020
+    /// or cascading into E-0053. Pin the exact per-position count for all twelve combinations.
+    #[test]
+    fn reserved_words_report_exactly_one_e0020_in_every_position() {
+        for word in ["use", "mod", "union", "linkage"] {
+            let cases = [
+                ("let-binding", format!("package main\n\nfn f() {{ let {word} = 1u32; }}\n")),
+                ("param-name", format!("package main\n\nfn f({word}: u32) {{ }}\n")),
+                ("top-level-item", format!("package main\n\n{word}\n\nfn f() {{ }}\n")),
+            ];
+            for (pos, src) in cases {
+                let (_, codes) = parse_str(&src);
+                let n = codes.iter().filter(|c| *c == "E-0020").count();
+                assert_eq!(n, 1, "{word} at {pos}: expected exactly one E-0020, got {codes:?}");
+                assert!(!codes.iter().any(|c| c == "E-0053"), "{word} at {pos}: no cascade E-0053, got {codes:?}");
+            }
+        }
     }
 }
 

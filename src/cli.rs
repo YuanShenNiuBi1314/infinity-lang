@@ -371,13 +371,28 @@ pub fn load_scoped(root: &Path, handler: &mut Handler, scope: &Scope, triple: &s
     for package in &graph.packages {
         for f in &package.files {
             if let Some(text) = &f.constraint {
-                for name in pkg::unknown_constraint_names(text, &features) {
+                let unknown = pkg::unknown_constraint_names(text, &features);
+                for name in &unknown {
                     handler.emit(
                         Diagnostic::new("E-0012", Phase::Lex, 0, Position { line: 1, column: 1 })
                             .titled(format!("{}: 未知构建约束名 `{name}`", f.display))
                             .note("§2.2 的封闭集之外，只有 module 清单 `[features]` 里声明的名字可用")
                             .help("改用封闭集里的名字，或在 `MODULE.infy.toml` 的 `[features]` 声明它"),
                     );
+                }
+                // §2.2 `W-0003`: independently of the host triple, a constraint that no
+                // configuration satisfies (`linux && windows`, `!x && x`, `ignore`, …) silently
+                // drops the file in every build, so report it while every condition parses and
+                // names are known (unknown names already have E-0012).
+                if unknown.is_empty() {
+                    if let Ok(false) = pkg::constraint_satisfiable(text, &features) {
+                        handler.emit(
+                            Diagnostic::new("W-0003", Phase::Lex, 0, Position { line: 1, column: 1 })
+                                .titled(format!("{}: 构建约束恒 false（文件必然被排除）", f.display))
+                                .note(format!("//infy:build {text} 在 §2.2 的任意配置下都不可满足"))
+                                .help("删除该约束或改为其取值在 §2.2 封闭集内可满足的条件"),
+                        );
+                    }
                 }
             }
         }
@@ -3257,6 +3272,55 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.program_stderr), TOUR_EXPECTED_STDERR);
     }
 
+    /// F19 (§10.15 / D-80): the first INFY construct that writes stdout. Both the explicit
+    /// `std.io.write` spelling and an `import "std/io" as io` alias write raw UTF-8 bytes through
+    /// the runtime channel; stdout is asserted byte-exact (no CRLF translation on Windows).
+    #[test]
+    fn run_forwards_std_io_stdout_bytes_exactly() {
+        let src = "#![entry_chain = \"Main\"]\n\npackage embed\n\n                   import \"std/io\" as io;\n\n                   chain Main {\n    emit();\n}\n\n                   fn emit() -> u32 {\n    let a = std.io.write(\"alpha \");\n                       let b = io.write_line(fmt!(\"beta-{}\", 7u32));\n                       match (a) {\n        Ok(_) => 0u32,\n        Err(_) => 1u32,\n    }\n}\n";
+        let dir = scratch_module("cli-f19-stdout", "opt_level = 0\n", src);
+        let p = dir.to_string_lossy().to_string();
+        let out = run_module(&[p], &[], &Scope::default());
+        let se = String::from_utf8_lossy(&out.program_stderr);
+        assert_eq!(out.code, exit::OK, "std.io program must exit 0; stderr: {se}");
+        assert_eq!(
+            out.program_stdout,
+            b"alpha beta-7\n".to_vec(),
+            "stdout must be byte-exact; stderr: {se}"
+        );
+        assert!(out.program_stderr.is_empty(), "no diagnostics expected: {se}");
+    }
+
+    /// F72 second wave (§10.11): `std.fmt.fmt("v={} u={}", 42u32, 7u32)` accepts variadic
+    /// operands and lowers to the same runtime formatter as `fmt!`; the result is then written to
+    /// stdout through F19's `std.io.write_line`, proving the two increments compose end to end.
+    #[test]
+    fn run_std_fmt_fmt_variadic_result_through_std_io() {
+        let src = "#![entry_chain = \"Main\"]\n\npackage embed\n\n                   chain Main {\n    emit();\n}\n\n                   fn emit() -> u32 {\n                       let s = std.fmt.fmt(\"v={} u={}\", 42u32, 7u32);\n                       let w = std.io.write_line(s);\n                       match (w) {\n        Ok(_) => 0u32,\n        Err(_) => 1u32,\n    }\n}\n";
+        let dir = scratch_module("cli-f72-fmt-direct", "opt_level = 0\n", src);
+        let p = dir.to_string_lossy().to_string();
+        let out = run_module(&[p], &[], &Scope::default());
+        let se = String::from_utf8_lossy(&out.program_stderr);
+        assert_eq!(out.code, exit::OK, "stderr: {se}");
+        assert_eq!(out.program_stdout, b"v=42 u=7\n".to_vec(), "stderr: {se}");
+        assert!(out.program_stderr.is_empty(), "no diagnostics expected: {se}");
+    }
+
+    /// Direct `std.fmt.fmt` still enforces that the format string slot is present: no args is
+    /// E-0900, not a panic in codegen; a missing placeholder operand is fmt's own E-0180 family.
+    #[test]
+    fn std_fmt_fmt_requires_the_format_string() {
+        let dir = scratch_module(
+            "cli-f72-fmt-arity",
+            "",
+            "#![infy_version = \"2.0\"]\n\npackage embed\n\nfn f() { let s = std.fmt.fmt(); }\n",
+        );
+        let v = check_verdict(&dir, &Scope::default()).expect("module loads");
+        assert!(v.codes.contains(&"E-0900".to_string()), "missing format string must be E-0900: {}", v.rendered);
+        assert_eq!(v.exit, exit::DIAGNOSED);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// §13.4 exit code 3 = runtime panic, and the report is the §9.2 bytes. `overflow = "panic"`
     /// (§4.4 / UB-003) turns `u32::MAX + 1` in a chain node into `R-0001`; the focus fails, so
     /// `infy_sched_run_until_idle` returns 3 and `infy run` forwards it. A missing `cc` makes the
@@ -4363,9 +4427,10 @@ fn main() { }
             assert_eq!("0", cols[3], "{slug} 应为空分类");
             assert_eq!("n/a", cols[7], "空分类的通过率必须是 n/a —— 0/0 渲染成 100.0% 或 0.0% 都是谎报");
         }
-        for d in ["F34", "F35", "F36", "F37"] {
+        for d in ["F34", "F35", "F37"] {
             assert!(text.contains(&format!("defect={d}")), "阻塞用例没有点名 {d}（§12 的缺口要可追）");
         }
+        assert!(!text.contains("defect=F36"), "F36 已修，2-lexical-0010 与 6.7-derive-0002 不再挂 Blocked");
         assert!(text.contains("Blocked ≠ Pass ≠ Fail"), "报告没有把 Blocked 与 Pass/Fail 分列");
         assert!(text.contains("不得声称兼容"), "报告里缺了 §12.4 的那句限制");
         let pass: usize = rows.iter().map(|r| r.pass).sum();
@@ -4520,10 +4585,15 @@ fn main() { }
         let cases: Vec<(&str, &str, Vec<&str>)> = vec![
             (
                 "cli-f40-unknown-pkg",
-                "import \"std/io\" as io;\n\nfn f() { let a = io.stdout(\"hi\"); }",
+                "import \"std/io2\" as io;\n\nfn f() { let a = io.stdout(\"hi\"); }",
                 vec!["E-0202", "E-0101", "E-0110"],
             ),
-            ("cli-f40-root-pkg", "fn f() { let a = std.io.stdout(\"hi\"); }", vec!["E-0202"]),
+            (
+                "cli-f40-io-unknown-member",
+                "import \"std/io\" as io;\n\nfn f() { let a = io.stdout(\"hi\"); }",
+                vec!["E-0110"],
+            ),
+            ("cli-f40-root-pkg", "fn f() { let a = std.network.stdout(\"hi\"); }", vec!["E-0202"]),
             (
                 "cli-f40-unknown-member",
                 "import \"std/fs\" as fs;\n\nfn f() { let a = fs.read_all(\"x\"); }",
@@ -4564,6 +4634,85 @@ fn main() { }
             assert_eq!(v.exit, exit::DIAGNOSED, "{name}：拒绝不许被判成通过");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// F24 (§2.2): a `//infy:build` constraint that is false for every configuration is `W-0003`
+    /// and strict mode refuses the build with exit 2 — it must not be silently dropped as "this
+    /// host excludes it". The paired satisfiable constraint produces no diagnostic.
+    #[test]
+    fn unsatisfiable_build_constraint_is_w0003_and_strict_exits_2() {
+        let dir = scratch_module(
+            "cli-f24-w0003",
+            "",
+            "#![infy_version = \"2.0\"]\n\npackage embed\n\nfn main() { }\n",
+        );
+        std::fs::write(
+            dir.join("core").join("embed").join("dead.infy"),
+            "//infy:build linux && windows\n\npackage embed\n\npub fn dead() { }\n",
+        )
+        .expect("dead file");
+        let v = check_verdict(&dir, &Scope::default()).expect("module loads");
+        assert_eq!(v.codes, vec!["W-0003".to_string()], "恒假约束必须打 W-0003：{}", v.rendered);
+        assert!(v.rendered.contains("构建约束恒 false"), "消息点明恒假：{}", v.rendered);
+        assert_eq!(v.exit, exit::DIAGNOSED, "strict 下 W-0003 必须 exit 2");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let ok_dir = scratch_module(
+            "cli-f24-w0003-ok",
+            "",
+            "#![infy_version = \"2.0\"]\n\npackage embed\n\nfn main() { }\n",
+        );
+        std::fs::write(
+            ok_dir.join("core").join("embed").join("live.infy"),
+            "//infy:build linux || windows\n\npackage embed\n\npub fn live() { }\n",
+        )
+        .expect("live file");
+        let ok = check_verdict(&ok_dir, &Scope::default()).expect("module loads");
+        assert!(ok.codes.is_empty(), "可满足约束不许误报 W-0003：{:?}", ok.codes);
+        assert_eq!(ok.exit, exit::OK);
+        let _ = std::fs::remove_dir_all(&ok_dir);
+
+        // W-0003 is a warning, so `[lints]` may explicitly allow it (strict default still exits 2).
+        let allow_dir = scratch_module(
+            "cli-f24-w0003-allow",
+            "[lints]\nW-0003 = \"allow\"\n",
+            "#![infy_version = \"2.0\"]\n\npackage embed\n\nfn main() { }\n",
+        );
+        std::fs::write(
+            allow_dir.join("core").join("embed").join("dead.infy"),
+            "//infy:build linux && windows\n\npackage embed\n\npub fn dead() { }\n",
+        )
+        .expect("dead file");
+        let allowed = check_verdict(&allow_dir, &Scope::default()).expect("module loads");
+        assert!(allowed.codes.is_empty(), "allow 必须压住 W-0003：{:?}", allowed.codes);
+        assert_eq!(allowed.exit, exit::OK, "压住 W-0003 后检查应通过");
+        let _ = std::fs::remove_dir_all(&allow_dir);
+    }
+
+    /// F36: one root cause must produce one diagnostic. Both shapes used to double-report because
+    /// two stages each emitted the same code (`union` in lexer + parser; unknown derive trait in
+    /// expand + validate_attrs). Pin the exact single-code multiset for both.
+    #[test]
+    fn duplicate_root_cause_emits_one_diagnostic_for_reserved_and_derive() {
+        let dir = scratch_module(
+            "cli-f36-reserved",
+            "",
+            "#![infy_version = \"2.0\"]\n\npackage embed\n\nfn main() { let union = 1u32; }\n",
+        );
+        let v = check_verdict(&dir, &Scope::default()).expect("module loads");
+        assert_eq!(v.codes, vec!["E-0020".to_string()], "union 只许一条 E-0020：{}", v.rendered);
+        assert_eq!(v.exit, exit::DIAGNOSED);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = scratch_module(
+            "cli-f36-derive",
+            "",
+            "#![infy_version = \"2.0\"]\n\npackage embed\n\n#[derive(Nope)]\npub enum Phase { Fetch }\n\nfn main() { }\n",
+        );
+        let v = check_verdict(&dir, &Scope::default()).expect("module loads");
+        assert_eq!(v.codes, vec!["E-0410".to_string()], "未知 derive 只许一条 E-0410：{}", v.rendered);
+        assert_eq!(v.exit, exit::DIAGNOSED);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// BACKLOG **F10**/**F51** 的端到端那一半：`infy check` 走的这条链（`check_verdict` = 阶段 [1]-[5]）

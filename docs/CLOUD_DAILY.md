@@ -37,10 +37,10 @@
   3. conformance 的 `2-lexical-0007` 硬编码 `//infy:build windows`，Linux 上两条约束都为假；运行器新增
      `@HOST_OS@` 占位符（同 `@PY_MINOR@` 的思路）。
 - 清掉后基线：cloud-daily-20261227 收尾 **714 passed / 0 failed**（Windows 口径下 F67 的 10 条 `sema` 锁点 + 2 条 Unix 适配锁点也应在
-  Windows 通过）；cloud-daily-20261228 开工实测 **714 passed / 0 failed**，收尾 **719 passed / 0 failed**；cloud-daily-20261229 收尾 **726 passed / 0 failed**；若某轮在云机发现新失败，不得让它比上一轮多。
+  Windows 通过）；cloud-daily-20261228 开工实测 **714 passed / 0 failed**，收尾 **719 passed / 0 failed**；cloud-daily-20261229 收尾 **726 passed / 0 failed**；cloud-daily-20261230 收尾 **738 passed / 0 failed**；若某轮在云机发现新失败，不得让它比上一轮多。
 - 2026-12-28 云机环境补充：`runtime/test_rt.c` 用 `_POSIX_C_SOURCE=200809L` 暴露 glibc 的 `nanosleep`，并包装 `freopen`/`fread`
   返回值，使 `gcc -std=c11 -O1 -Wall -Wextra` 编译零告警；`scripts/f18-dump-compare.sh` 在 Linux/Darwin 链接加 `-lpthread -lm`。
-  C harness 当前基线 **32496 assertions / 0 failures**（cloud-daily-20261229 加入 Unix `process_exec` EOF/超时回归用例；ci-hotfix-20261229 加入 Windows 自路径 NUL 终止回归用例）（`gcc -std=c11 -O1 -Wall -Wextra runtime/infy_rt.c runtime/test_rt.c -o target/scratch/rt_tests -lpthread -lm`）。
+  C harness 当前基线 **32500 assertions / 0 failures**（cloud-daily-20261230 加入 `infy_focus_count_named` 4 条断言；cloud-daily-20261229 加入 Unix `process_exec` EOF/超时回归用例；ci-hotfix-20261229 加入 Windows 自路径 NUL 终止回归用例）（`gcc -std=c11 -O1 -Wall -Wextra runtime/infy_rt.c runtime/test_rt.c -o target/scratch/rt_tests -lpthread -lm`）。
 - 规矩：**每轮离开时不得让失败数变多**；修 Linux 基线属于第 2 优先级（Unix 适配），修一条勾一条。
 
 ## 3. 每一轮的固定步骤（云主机版）

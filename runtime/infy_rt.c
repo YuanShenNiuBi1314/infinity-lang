@@ -2126,6 +2126,19 @@ uint32_t infy_focus_count(uint32_t chain_id) {
     return n;
 }
 
+uint32_t infy_focus_count_named(InfyStr target) {
+    if (target.len == 0u || !target.ptr) return 0u;
+    for (uint32_t i = 0; i < g_n_chains; i++) {
+        const InfyChainDesc* d = g_chains[i];
+        if (!d || !d->name) continue;
+        size_t n = strlen(d->name);
+        if ((uint64_t)n == target.len && memcmp(d->name, target.ptr, n) == 0) {
+            return infy_focus_count(i);
+        }
+    }
+    return 0u;
+}
+
 uint32_t infy_current_focus(void) { return tls_has_focus ? tls_focus_id : 0; }
 uint32_t infy_current_chain(void)  { return tls_has_focus ? tls_chain_id : 0; }
 uint32_t infy_current_node(void)   { return tls_has_focus ? tls_node_idx : 0; }
@@ -4068,6 +4081,60 @@ void infy_log(uint8_t level, InfyStr msg, const char* origin_lang, uint32_t orig
             (unsigned)origin_line, (int)msg.len, msg.ptr ? (const char*)msg.ptr : "");
     fflush(stderr);
 }
+/* ======================= std.io stdout channel (§10.15 / D-80) =======================
+ * Raw OS writes so `\n` stays a single 0x0a byte on Windows too (C text-mode stdout would
+ * translate it to CRLF and break byte-exact stream assertions). */
+static int io_write_stdout(const uint8_t* data, uint64_t len, InfyIoErr* err) {
+    if (len == 0) return 0;
+    if (!data) { io_err(err, IE_UNSUPPORTED, "null stdout buffer", 0); return -1; }
+#ifdef _WIN32
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (h == INVALID_HANDLE_VALUE || h == 0) {
+        DWORD e = GetLastError();
+        io_err(err, IE_OTHER, "stdout is unavailable", (uint32_t)e);
+        return -1;
+    }
+    uint64_t off = 0;
+    while (off < len) {
+        DWORD wrote = 0;
+        uint32_t chunk = (uint32_t)((len - off) > 0x40000000ull ? 0x40000000ull : (len - off));
+        if (!WriteFile(h, data + off, chunk, &wrote, 0) || wrote == 0) {
+            DWORD e = GetLastError();
+            io_err(err, IE_PARTIAL, "stdout write failed", (uint32_t)e);
+            return -1;
+        }
+        off += (uint64_t)wrote;
+    }
+    return 0;
+#else
+    uint64_t off = 0;
+    while (off < len) {
+        ssize_t w = write(STDOUT_FILENO, data + off, (size_t)(len - off));
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            int e = errno;
+            io_err(err, kind_from_errno(e), "stdout write failed", (uint32_t)e);
+            return -1;
+        }
+        if (w == 0) { io_err(err, IE_PARTIAL, "stdout short write", 0); return -1; }
+        off += (uint64_t)w;
+    }
+    return 0;
+#endif
+}
+
+int infy_io_write(InfyStr data, InfyIoErr* err) {
+    if (data.len == 0) return 0;
+    if (!data.ptr) { io_err(err, IE_UNSUPPORTED, "null stdout buffer", 0); return -1; }
+    return io_write_stdout(data.ptr, data.len, err);
+}
+
+int infy_io_write_line(InfyStr data, InfyIoErr* err) {
+    if (infy_io_write(data, err) != 0) return -1;
+    const uint8_t nl = (uint8_t)'\n';
+    return io_write_stdout(&nl, 1u, err);
+}
+
 /* ======================= coverage notes =======================
  * Not implemented in this translation unit, by design:
  *  - std.net (§10.4): no sockets, no TLS, no network code anywhere in this file.

@@ -1371,6 +1371,11 @@ static void test_pause_yield(void) {
     uint32_t f1 = infy_focus_spawn(0, 0, LOC(1, 1, 0));
     uint32_t f2 = infy_focus_spawn(0, 0, LOC(1, 1, 0));
     CK_EQ(infy_focus_count(0), 2u);
+    /* F72: std.chain.focus_count(target: &str) resolves a registered chain name exactly */
+    CK_EQ(infy_focus_count_named(infy_str_of("WorkChain")), 2u);
+    CK_EQ(infy_focus_count_named(infy_str_of("StopChain")), 0u);
+    CK_EQ(infy_focus_count_named(infy_str_of("Work")), 0u);
+    CK_EQ(infy_focus_count_named(infy_str_of("")), 0u);
     infy_focus_pause(f2);                     /* suspends before it ever ran */
     CK_EQ(infy_focus_count(0), 2u);
     uint32_t runnable = infy_sched.n_runnable;

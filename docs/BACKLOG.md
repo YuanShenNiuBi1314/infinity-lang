@@ -1325,7 +1325,7 @@
       机器码 +512）；两份 `-c` 编译各 0 告警。新工具 `runtime/art_dump_main.c` 只由该脚本编译，不进任何 CI 编译行。
       **同一夹具上两份输出第一次可比**，此前 F17 轮的红线②「只做到同一份字节给同一个结论」现在扩展到段表。
 
-- [ ] F19 **没有任何 INFY 构造能写 stdout，且 §13.4 的 `--arg` / `--feature` 没有消费者**（C4 轮实现 `infy run` 时确认）：
+- [x] F19 **没有任何 INFY 构造能写 stdout，且 §13.4 的 `--arg` / `--feature` 没有消费者**（C4 轮实现 `infy run` 时确认）：
       (a) §14.3 的导览不打字，`codegen` 的 tour 子集里也没有任何通往 stdout 的入口，而 §7.7.1 第 4 项把 B 轨
       `print()` 判给**日志汇**（`infy_rt.c` 的 `infy_log` → stderr）。后果：`infy run` 的程序 stdout 对**现有一切实例**
       恒为 0 字节 —— 转发链只能靠非空的 stderr（panic 的 §9.2 报告）反向钉住，`cli::tests` 里的
@@ -1351,6 +1351,13 @@
       里 `std.io.*` 有 **0** 行 ⇒ 发射之前要按硬约束 (c) 自己裁一条通道并记偏差，这一格与 **F65** 同族。
       **下一格从 F40 起手**：它同时是 F17②、F19(a)、F70 三条的上游，而它按 §1 自上而下排在 F70/F71 **之前**
       ⇒ 做 F40 不是插队，而是把这三条从「假性卡住」里解出来。
+      **cloud-daily-20261230 完成**：(a) 经已落地的 F40/F72 通道新增 `std.io.write(s: &str) -> Result<(), IoErr>` 与
+      `std.io.write_line(...)`（`src/stdlib.rs` 签名表、`runtime/infy_rt.c` raw OS write——POSIX `write(1,…)` / Windows
+      `WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),…)`，不经 CRT 文本模式所以 Windows 不把 LF 翻 CRLF；失败填 `IoErr`），
+      `codegen` 发射 `infy_io_write`/`infy_io_write_line`，裁定 = 偏差 **D-80**；`cli::tests::run_forwards_std_io_stdout_bytes_exactly`
+      断言 `std.io.write("alpha ")` + `std.io.write_line(fmt!("beta-{}", 7u32))` 的 stdout 逐字节为 `"alpha beta-7\n"`；
+      `scripts/f19-stdout-probe.sh --apply` exit 0（UTF-8 两行逐字节相等、stdout→`/dev/full` 写失败返回 `Err` → `R-0002` exit 3）。
+      (b) 维持 D-35(c) 的显式拒绝口径。
 
 - [ ] F20 **运行时的 §9.2 报告读不到源行**（C4 轮的 panic 现场实证）：节点表里的 `file` 是 **module 相对**显示路径
       （`cmd/boom/main.infy`），而 `infy_rt.c:238` 的 `read_source_line()` 直接拿它去 `fopen`，进程 CWD 不在 module 根
@@ -1383,11 +1390,19 @@
       验收：给容器加第三档入口（需与 C 侧同批改并记偏差），或让 `artifact info` 在 test 产物上明打
       "入口 = §5.9 harness（非 §7.4 入口）"。
 
-- [ ] F24 **`W-0003`（构建约束恒 false）未实现**（C5 轮接 §2.2 选择时确认）：§2.2 要求"约束恒假 → `W-0003`"，
+- [x] F24 **`W-0003`（构建约束恒 false）未实现**（C5 轮接 §2.2 选择时确认）：§2.2 要求"约束恒假 → `W-0003`"，
       那是对约束表达式做**静态不可满足性**判定（如 `linux && windows`、`!x && x`），而
       `pkg::file_selected` 只对当前 `BuildConfig` 求值 —— 一个"对谁都不入选"的文件会被静默丢掉。
       同族的 `E-0011`/`E-0013`（位置/重复）由 `src/lexer.rs` 负责，已活。
       验收：`pkg` 里对约束做DNF式不可满足判定并打 `W-0003`（strict 下 exit 2），补 `pkg::tests` 成对断言。
+      **cloud-daily-20261230 完成**：`src/pkg.rs` 新增 `constraint_satisfiable`（`CNode` → DNF，正确处理 `Not` 的 AND/OR
+      对偶；建模 `OS{windows,linux,macos}`、`ARCH{x86_64,aarch64}`、`ABI{msvc,gnu}`、`TRACK{a_track,b_track}`、
+      `PROFILE{debug,release}` 与自由布尔 `features`；`ignore` 恒 false）；`src/cli.rs` 在模块全文件约束循环中对解析通过且
+      无未知名的恒假约束发 `W-0003`（strict exit 2，`[lints] W-0003="allow"` 可压住）。证据：
+      `pkg::tests::unsatisfiable_constraints_are_detected_by_dnf`、
+      `cli::tests::unsatisfiable_build_constraint_is_w0003_and_strict_exits_2`、
+      `cli::tests::duplicate_root_cause_emits_one_diagnostic_for_reserved_and_derive` 均过；
+      `scripts/f19-f24-f36-stdout-constraints-probe.sh --apply` 的 w3-strict/w3-allow/w3-sat 三项 PASS（`SUMMARY fails=0`）。
 
 - [ ] F25 **`new.set ty` 没有元素个数的落点，而 `effect()` 把类型索引当弹出个数用**（D4(1) 轮补
       `CodeBuilder` 的 `max_stack` 峰值时定位；已在偏差 **D-40** 点名，本轮不改语义）：
@@ -1532,13 +1547,23 @@
       令 `conformance/cases/6.7-derive/6.7-derive-0001` 与 `-0003` 从 Blocked 转 Pass 并删标记；
       并给 derive 加一条"生成体再过一次 `analyse`"的常驻测试（否则下一族同形状还会重现）。
 
-- [ ] F36 **同一根因被两个阶段各报一次诊断**（E1 轮确认）：`let union = 1u32;` 报 **2 条 `E-0020`**
+- [x] F36 **同一根因被两个阶段各报一次诊断**（E1 轮确认）：`let union = 1u32;` 报 **2 条 `E-0020`**
       且标题不同（一条"保留字 `union` 不可作标识符"、一条"保留字作标识符"）；`#[derive(Nope)]` 报
       **2 条 `E-0410`**。§9.2 没有"同一违规报两次"的规定，而 §12 的用例比较的是**诊断码全集** ⇒ 重复报告
       直接改变通过率，也让 `--diag-json` 的消费者看到幻影条目。与 D4(3) 轮修掉的 `verify_func` 重复报告同族
       （那次根因 = 检查写在走查里 + 后继被重复压栈）。
       验收：每个形状只报一条（后者降级为 note 或合并），令
       `conformance/cases/2-lexical/2-lexical-0010` 与 `conformance/cases/6.7-derive/6.7-derive-0002` 转 Pass、删标记。
+      **cloud-daily-20261230 完成**：`src/parser.rs` 对 lexer 已发 `E-0020` 的四个保留词 `use/mod/union/linkage`
+      在顶层 item、标识符、参数名三处消费后不再重复发射（参数名改为合成可解析名，避免级联 `E-0053`）；
+      `src/derive.rs::expand_derives` 对未知 derive trait 只跳过，由 `validate_attrs` 单独发一次 `E-0410`。两用例已删
+      `defect = "F36"` 转 Pass（`docs/coverage.md` §6：2-lexical 12 Pass/1 Blocked/92.3%，6.7-derive 1 Pass/2 Blocked/33.3%，
+      总 81 Pass/4 Blocked/95.3%）。测试：
+      `parser::tests::reserved_words_report_exactly_one_e0020_in_every_position`（4 词 × 3 位置恰一条 E-0020 且无 E-0053）、
+      `derive::tests::unknown_derive_trait_is_reported_once_for_every_item_kind`（struct/enum/unit-struct）、
+      `cli::tests::duplicate_root_cause_emits_one_diagnostic_for_reserved_and_derive` 与
+      `conformance::tests::{every_case_in_the_corpus_meets_its_expectation_or_is_marked_blocked,
+      the_pass_rate_table_in_coverage_md_matches_the_corpus}` 均过；探针 f36-reserved/f36-derive PASS。
 
 - [ ] F37 **未知 `@` 嵌入前缀（`E-0702`）之后级联 8 条 `E-0053`**（E1 轮确认）：
       `fn main() { let v = @forth(a = 1) { 1u32 }; }` 实测 `E-0702` ×1 + `E-0053` ×**8** —— 一条词法错误
@@ -1557,13 +1582,20 @@
       验收：把黑名单落成仓库内文件（并在 §10 的 std 表 + `stdlib.rs` 的导出符号上真跑一次），
       加 `infy conformance` 的一档或 `infy check` 的一条诊断，再为该分类补正反用例。
 
-- [ ] F39 **§9.5 第 2 条的「输入 tab 参与宽度测量」这一半没接**（F2 轮删死码时确认，未实现）：
+- [x] F39 **§9.5 第 2 条的「输入 tab 参与宽度测量」这一半没接**（F2 轮删死码时确认，未实现）：
       `src/fmt.rs` 里那个 `expand_tabs_for_width()`（输入 tab 进位到 4 的倍数、只为测量而存在）**从未被调用**，
       F2 轮把它删了而不是接通 —— 因为接通它要先回答一个规范没答的问题：§9.5 的 100/120/40 三档宽度是
       **输出**列数，而同一条规则的前半禁止输出里出现 tab，于是「含 tab 的注释按几列参与断行」没有金样可依。
       现状 = 宽度一律按 `base_columns()` 逐码点算，tab 按 1 列计。
       认法：`grep -rn "	" examples/ conformance/cases/` 为空 ⇒ 这条今天不可测，**别**为它编造期望。
       验收：先决定「含 tab 的注释按几列」并把裁定写成本文件的偏差条目，再让测量走那条规则并配正反例。
+      **cloud-daily-20261230 完成**：裁定 = 偏差 **D-81**——输入测量中 tab 按当前起点列位置进位到下一个 4 列停止位
+      （`TAB_STOP = 4`），formatter 本身不输出 tab 缩进，注释其余字节保持 opaque。`src/fmt.rs` 新增
+      `display_width_at(s, start_col)`（`display_width` 改为从 0 起 wrapper），`fits` 携带 `start_col` 并在文本/潜在断点间
+      维护 `cur_col`，`render` 的 Text/IfBreak 分支走 `display_width_at`。测试：
+      `fmt::tests::width_combining_and_emoji_are_clusters` 加 tab 断言；
+      `fmt::tests::tab_width_decides_whether_a_group_breaks` 以 `Doc::Text("a\tb cccc")` 在 width 9 断行、width 10 平铺作正反例。
+      边界如实记录：注释当前是单个 `Doc::Text`，formatter 不自动在注释内部断行，故测试锁在 render/fits 测量层。
 - [x] F40 **任何 `import "std/…"` 都不产生绑定 ⇒ 整个 §10 的 std 面从 INFY 源码够不到**（F4 轮实测）：
       阶段 [3] 的 `cli.rs:330` 是 `pkg::ImportSource::Std => {}` 空臂，`stdlib::std_packages()` / `lookup()` / `all_symbol_paths()`
       在 `stdlib.rs` 之外**零消费者**（只有 `nfkc_case_fold` 被 `pkg.rs:1182` 用）。后果：`import "std/fs" as fs;` 之后

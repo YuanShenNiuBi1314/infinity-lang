@@ -3396,6 +3396,14 @@ impl<'a> Cg<'a> {
                 format!("codegen: `{item_name}` 的签名行不是可调用的 `f(…) -> T` 形态（D-61）"),
             )
         })?;
+        // §10.11 `fmt(fmt_str, args…)` is variadic; it maps straight onto `builtin_fmt`, whose
+        // `fmt!` path already handles the spec array and all trailing operands.
+        if pkg == "fmt" && name == "fmt" {
+            if args.is_empty() {
+                return Err(CgError::new("§10.11", "codegen: `std.fmt.fmt` 缺少格式串实参"));
+            }
+            return self.builtin_fmt(args);
+        }
         let a = self.std_args(&sig, args, &item_name)?;
         match (pkg, name) {
             ("chain", "id") => Ok(Val::of(Ty::Prim(Prim::U32), "infy_current_chain()".to_string())),
@@ -3403,6 +3411,12 @@ impl<'a> Cg<'a> {
             ("chain", "yield_now") => {
                 self.b("infy_yield_now();");
                 Ok(Val::of(Ty::Unit, "(InfyUnit){0}".to_string()))
+            }
+            ("chain", "focus_count") => {
+                let target = self.std_str_arg(a[0])?;
+                let c = self.fresh("fc");
+                self.b(&format!("uint32_t {c} = infy_focus_count_named({target});"));
+                Ok(Val::of(Ty::Prim(Prim::U32), c))
             }
             ("chain", "lock") => {
                 // F70: the literal is what stage [4] put into `Content.resource_keys`; a dynamic
@@ -3572,6 +3586,21 @@ impl<'a> Cg<'a> {
                 Ty::Named("UnixTs".to_string()),
                 "(int64_t)infy_unix_seconds()".to_string(),
             )),
+            ("io", "write") | ("io", "write_line") => {
+                let res_ty = Ty::Result {
+                    ok: Box::new(Ty::Unit),
+                    err: Box::new(Ty::Named("IoErr".to_string())),
+                };
+                let cty = self.c_ty_isolated(&res_ty)?;
+                let s = self.std_str_arg(a[0])?;
+                let res = self.fresh("io");
+                let f = if name == "write" { "infy_io_write" } else { "infy_io_write_line" };
+                self.b(&format!("{cty} {res} = {{0}};"));
+                self.b(&format!(
+                    "if ({f}({s}, &{res}.err) == 0) {{ {res}.ok = (InfyUnit){{0}}; {res}.is_ok = 1u; }}"
+                ));
+                Ok(Val::of(res_ty, res))
+            }
             ("host", "query") => {
                 let opt_ty = Ty::Option { inner: Box::new(Ty::Prim(Prim::I64)) };
                 let cty = self.c_ty_isolated(&opt_ty)?;
@@ -3605,7 +3634,7 @@ impl<'a> Cg<'a> {
             _ => Err(CgError::new(
                 "§10 / F72",
                 format!(
-                    "codegen: `{item_name}` 已在阶段 [4] 绑定，但阶段 [8] 尚未发射它的原生调用（F72 已落地：chain.id/node_idx/lock/yield_now、env.tick、fs.exists/read_to_str/write_file/mkdir_p/open、process.exec、host.query/query_str/set、rt.mem_stats、time.now）"
+                    "codegen: `{item_name}` 已在阶段 [4] 绑定，但阶段 [8] 尚未发射它的原生调用（F72 已落地：chain.id/node_idx/lock/yield_now/focus_count、env.tick、fs.exists/read_to_str/write_file/mkdir_p/open、fmt.fmt、io.write/write_line、process.exec、host.query/query_str/set、rt.mem_stats、time.now）"
                 ),
             )),
         }
@@ -5973,12 +6002,38 @@ mod tests {
         assert!(t.contains("infy_drop_Result_String__IoErr_"), "{t}");
     }
 
+    /// F19 (§10.15 / D-80): `std.io.write` and `std.io.write_line` lower to the runtime
+    /// stdout channel and return `Result<(), IoErr>` with the frozen `IoErr` layout/drop shim.
+    #[test]
+    fn std_io_write_emits_stdout_entries_and_result_layout() {
+        let t = emit_of(
+            "fn f() { let a = std.io.write(\"hi\"); let b = std.io.write_line(fmt(\"{}\", 1u32)); \
+             let c = std.chain.focus_count(\"Main\"); }",
+        );
+        for sym in ["infy_io_write", "infy_io_write_line", "infy_focus_count_named", "InfyIoErr"] {
+            assert!(t.contains(sym), "missing {sym} in generated C:\n{t}");
+        }
+        assert!(t.contains("infy_drop_IoErr"), "the returned IoErr must carry its drop shim:\n{t}");
+    }
+
+    /// F72 second wave: `std.fmt.fmt(fmt_str, args…)` is emitted through the same `builtin_fmt`
+    /// path as `fmt!`, including variadic operands beyond the two declared slots.
+    #[test]
+    fn std_fmt_fmt_direct_call_reuses_fmt_run_emitter() {
+        let t = emit_of(
+            "fn f() -> String { std.fmt.fmt(\"v={} u={}\", 42u32, 7u32) }",
+        );
+        assert!(t.contains("infy_fmt_run"), "missing fmt runtime call:\n{t}");
+        assert!(t.contains("infy_fmt_spec"), "format spec table must be emitted:\n{t}");
+        assert!(t.contains("FA_U64"), "both trailing operands must be typed in the arg array:\n{t}");
+    }
+
     /// Unsupported native rows and dynamic lock keys are refused by name in stage [8], never
     /// emitted as a no-op or guessed call (F72 scope includes only the rows with an exact ABI).
     #[test]
     fn std_native_refusals_name_the_item_or_the_literal_requirement() {
-        let errs = emit_try("fn f() -> u32 { let x = std.chain.focus_count(\"Main\"); x }").unwrap_err();
-        assert!(errs.iter().any(|e| e.contains("std.chain.focus_count") && e.contains("尚未发射")), "{errs:?}");
+        let errs = emit_try("fn f() { std.rt.abort(); }").unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("std.rt.abort") && e.contains("尚未发射")), "{errs:?}");
         let errs = emit_try("fn f() -> u32 { let k = \"db\"; let g = std.chain.lock(k); 0u32 }").unwrap_err();
         assert!(errs.iter().any(|e| e.contains("std.chain.lock") && e.contains("必须是字符串字面量")), "{errs:?}");
     }

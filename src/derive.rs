@@ -2155,7 +2155,8 @@ pub fn expand_derives(files: &mut BTreeMap<FileId, ParsedFile>, handler: &mut Ha
             let mut seen: BTreeSet<String> = BTreeSet::new();
             for tr in derive_list(item) {
                 if !CLOSED_DERIVES.contains(&tr.as_str()) {
-                    emit(handler, item.span, "E-0410", &format!("未知 derive trait `{}`", tr));
+                    // `validate_attrs` reports the unknown trait once with precise source
+                    // position; expansion only skips it (F36: single diagnostic per root cause).
                     continue;
                 }
                 if !seen.insert(tr.clone()) {
@@ -3290,7 +3291,33 @@ mod tests {
             "\n#[derive(Serializable)]\nstruct S { a: u32 }\n",
         )]);
         expand_derives(&mut files, &mut h);
+        validate_attrs(&files, &_src, &mut h);
         assert!(codes(&h).contains(&"E-0410".to_string()), "closed derive set (§6.7): {:?}", codes(&h));
+        assert_eq!(
+            codes(&h).iter().filter(|c| *c == "E-0410").count(),
+            1,
+            "F36: unknown derive must be reported exactly once by the pipeline: {:?}",
+            codes(&h)
+        );
+    }
+
+    /// F36: the single-diagnostic rule is a pipeline property, not a struct-only accident.
+    /// Pin all three item kinds that can carry `#[derive]` and confirm an unknown trait is
+    /// reported once by expand+validate_attrs together (and known derives beside it stay quiet).
+    #[test]
+    fn unknown_derive_trait_is_reported_once_for_every_item_kind() {
+        let items = [
+            ("struct", "\n#[derive(Serializable)]\nstruct S { a: u32 }\n"),
+            ("enum", "\n#[derive(Serializable)]\nenum E { A, B }\n"),
+            ("unit-struct", "\n#[derive(Serializable, PartialEq)]\nstruct U;\n"),
+        ];
+        for (kind, text) in items {
+            let (src, mut files, mut h) = harness(&[("m/main.infy", text)]);
+            expand_derives(&mut files, &mut h);
+            validate_attrs(&files, &src, &mut h);
+            let e0410: Vec<_> = codes(&h).into_iter().filter(|c| c == "E-0410").collect();
+            assert_eq!(e0410.len(), 1, "{kind}: unknown derive must be reported exactly once: {:?}", codes(&h));
+        }
     }
 
     #[test]

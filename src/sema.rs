@@ -2844,8 +2844,20 @@ impl<'a> Checker<'a> {
             .map(|p| p.ty.as_ref().filter(|t| !crate::stdlib::is_type_param(t)).map(|t| self.ty_from_ast(t, &empty_generics)))
             .collect();
         let args = args.unwrap_or(&[]);
+        // §10.11 `fmt(fmt_str: &str, args)`: the trailing `args` is variadic (zero or more
+        // format operands). The signature's prose name is the only marker; keep the rule narrow
+        // to an untyped parameter literally named `args`.
+        let variadic = sig
+            .params
+            .last()
+            .map(|p| p.name == "args" && p.ty.is_none())
+            .unwrap_or(false);
         for (idx, a) in args.iter().enumerate() {
             let at = self.check_expr(&a.expr);
+            if variadic && idx >= sig.params.len() {
+                // Extra fmt operands are validated as expressions, not against a fixed slot.
+                continue;
+            }
             let slot = match &a.name {
                 Some(n) => sig.params.iter().position(|p| &p.name == n),
                 None => Some(idx),
@@ -2895,7 +2907,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        if args.len() > sig.params.len() {
+        if args.len() > sig.params.len() && !variadic {
             self.emit(
                 "E-0900",
                 span,
@@ -2904,7 +2916,11 @@ impl<'a> Checker<'a> {
                 Some(format!("§10 的这行写作 `{}`", item.signature)),
                 None,
             );
-        } else if let Some(i) = filled.iter().position(|f| !*f) {
+        } else if let Some(i) = filled
+            .iter()
+            .enumerate()
+            .position(|(i, f)| !*f && !(variadic && i + 1 == sig.params.len()))
+        {
             self.emit(
                 "E-0900",
                 span,

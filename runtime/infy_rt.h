@@ -280,6 +280,7 @@ void     infy_focus_pause(uint32_t focus_id);
 void     infy_focus_resume(uint32_t focus_id);
 void     infy_request_stop(void);            /* graceful: current node's plain+linkage finish (§8.2) */
 uint32_t infy_focus_count(uint32_t chain_id);
+uint32_t infy_focus_count_named(InfyStr target);   /* std.chain.focus_count(target: &str) */
 uint32_t infy_current_focus(void);
 uint32_t infy_current_chain(void);
 uint32_t infy_current_node(void);
@@ -433,6 +434,9 @@ void infy_run_package_inits(const InfyInitFn* fns, uint32_t n);
 int  infy_runtime_start(uint32_t entry_chain, uint32_t entry_node);
 /* the log sink that B-track print() maps to (§7.7.1 item 4) */
 void infy_log(uint8_t level, InfyStr msg, const char* origin_lang, uint32_t origin_line);
+/* §10.15 / D-80: the stdout write channel (byte-exact, no stdio newline translation). */
+int  infy_io_write(InfyStr data, InfyIoErr* err);
+int  infy_io_write_line(InfyStr data, InfyIoErr* err);
 
 #ifdef __cplusplus
 }

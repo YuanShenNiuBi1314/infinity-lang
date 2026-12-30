@@ -553,14 +553,35 @@ fn base_columns(c: char) -> usize {
     }
 }
 
+/// §9.5 rule 2 tab policy (D-81): a tab in measured input advances to the next multiple of 4
+/// columns **relative to the start of the measured line**, not one column. The formatter never
+/// emits a tab as indentation; comments keep their source text opaque apart from leading
+/// indentation, so width measurement has to agree with the tab-stop convention behind the
+/// 100/120/40 column budgets.
+pub const TAB_STOP: usize = 4;
+
 /// Number of terminal columns `s` occupies: grapheme clusters (§2.10 counts in clusters), each
 /// cluster's width taken from its first non-zero-width scalar.
 pub fn display_width(s: &str) -> usize {
+    display_width_at(s, 0)
+}
+
+/// Columns consumed by `s` when it starts at absolute column `start_col`. A tab advances to the
+/// next [`TAB_STOP`] boundary; all other clusters are measured exactly as [`display_width`] did.
+pub fn display_width_at(s: &str, start_col: usize) -> usize {
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0usize;
     let mut cols = 0usize;
+    let mut col = start_col;
     while i < chars.len() {
         let first = chars[i];
+        if first == '\t' {
+            let next = ((col / TAB_STOP) + 1) * TAB_STOP;
+            cols += next - col;
+            col = next;
+            i += 1;
+            continue;
+        }
         if first == '\r' {
             // §2.1: a bare CR is illegal source; count it as zero rather than panicking.
             i += if chars.get(i + 1) == Some(&'\n') { 2 } else { 1 };
@@ -582,7 +603,7 @@ pub fn display_width(s: &str) -> usize {
         };
         loop {
             let Some(&c) = chars.get(i) else { break };
-            if c == '\n' || c == '\r' {
+            if c == '\n' || c == '\r' || c == '\t' {
                 break;
             }
             if is_regional_indicator(c) {
@@ -628,6 +649,7 @@ pub fn display_width(s: &str) -> usize {
             break;
         }
         cols += w;
+        col += w;
     }
     cols
 }
@@ -691,10 +713,11 @@ fn contains_hard(d: &Doc) -> bool {
     }
 }
 
-fn fits(mut w: i64, doc: &Doc, stack: &[(usize, Mode, &Doc)]) -> bool {
+fn fits(mut w: i64, start_col: usize, doc: &Doc, stack: &[(usize, Mode, &Doc)]) -> bool {
     if w < 0 {
         return false;
     }
+    let mut cur_col = start_col;
     let mut queue: std::collections::VecDeque<(usize, Mode, &Doc)> = std::collections::VecDeque::new();
     queue.push_back((0, Mode::Flat, doc));
     // The stack is LIFO: printing order is the reverse of its Vec order.
@@ -705,7 +728,11 @@ fn fits(mut w: i64, doc: &Doc, stack: &[(usize, Mode, &Doc)]) -> bool {
         let _ = ind;
         match d {
             Doc::Nil | Doc::Mark(_) => {}
-            Doc::Text(t) => w -= display_width(t) as i64,
+            Doc::Text(t) => {
+                let tw = display_width_at(t, cur_col);
+                w -= tw as i64;
+                cur_col += tw;
+            }
             Doc::Cat(v) => {
                 for x in v.iter().rev() {
                     queue.push_front((0, mode, x));
@@ -717,6 +744,7 @@ fn fits(mut w: i64, doc: &Doc, stack: &[(usize, Mode, &Doc)]) -> bool {
                     return true;
                 }
                 w -= 1;
+                cur_col += 1;
             }
             Doc::SoftLine => {
                 if mode == Mode::Break {
@@ -728,7 +756,9 @@ fn fits(mut w: i64, doc: &Doc, stack: &[(usize, Mode, &Doc)]) -> bool {
                 if mode == Mode::Break {
                     return true;
                 }
-                w -= display_width(f) as i64;
+                let fw = display_width_at(f, cur_col);
+                w -= fw as i64;
+                cur_col += fw;
             }
             Doc::Group(b, hard) => {
                 let m = if *hard { Mode::Break } else { Mode::Flat };
@@ -760,9 +790,9 @@ pub fn render(doc: &Doc, width: usize) -> (String, Vec<(u32, usize)>) {
                 after_blank = false;
                 if t.contains('\n') {
                     let last = t.rsplit('\n').next().unwrap_or("");
-                    col = col + display_width(last);
+                    col = display_width(last);
                 } else {
-                    col += display_width(t);
+                    col += display_width_at(t, col);
                 }
                 out.push_str(t);
             }
@@ -812,7 +842,7 @@ pub fn render(doc: &Doc, width: usize) -> (String, Vec<(u32, usize)>) {
             Doc::IfBreak(b, f) => {
                 let pick = if mode == Mode::Break { b } else { f };
                 if !pick.is_empty() {
-                    col += display_width(pick);
+                    col += display_width_at(pick, col);
                     out.push_str(pick);
                 }
             }
@@ -823,7 +853,7 @@ pub fn render(doc: &Doc, width: usize) -> (String, Vec<(u32, usize)>) {
                     stack.push((ind, Mode::Break, b));
                 } else {
                     let budget = width as i64 - col as i64;
-                    let m = if fits(budget, b, &stack) { Mode::Flat } else { Mode::Break };
+                    let m = if fits(budget, col, b, &stack) { Mode::Flat } else { Mode::Break };
                     stack.push((ind, m, b));
                 }
             }
@@ -4904,6 +4934,34 @@ mod tests {
         assert_eq!(display_width("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"), 2); // family emoji
         assert_eq!(display_width("\u{1F1F0}\u{1F1FF}"), 2); // one regional-indicator pair
         assert_eq!(display_width("a\u{FE0F}"), 1); // variation selector is zero width
+        // F39 / D-81: tabs advance to the next 4-column tab stop when measured
+        assert_eq!(display_width("\t"), 4);
+        assert_eq!(display_width("\t\t"), 8);
+        assert_eq!(display_width("ab\tc"), 5);
+        assert_eq!(display_width("abc\td"), 5);
+        assert_eq!(display_width_at("a\tb", 3), 6); // 3 -> col 4 -> tab 8 -> b 9: 6 columns consumed
+        assert_eq!(display_width_at("\t", 4), 4);
+        assert_eq!(display_width_at("\t", 3), 1);
+        assert_eq!(display_width("界\t字"), 6); // 2 + tab to 4 + 2 = 6
+    }
+
+    /// F39 / D-81 positive + negative at the layout boundary: with the tab at column 0 advancing
+    /// to column 4, `"a\tb cccc"` is 10 columns and breaks at width 9; counting the tab as one
+    /// column would be 8 columns and stay flat. Width 10 is the positive control.
+    #[test]
+    fn tab_width_decides_whether_a_group_breaks() {
+        let doc = Doc::Group(
+            Box::new(Doc::Cat(vec![
+                Doc::Text("a\tb".to_string()),
+                Doc::Line,
+                Doc::Text("cccc".to_string()),
+            ])),
+            false,
+        );
+        let (narrow, _) = render(&doc, 9);
+        assert_eq!(narrow, "a\tb\ncccc", "tab must count to the next 4-col stop and break at 9");
+        let (wide, _) = render(&doc, 10);
+        assert_eq!(wide, "a\tb cccc", "the same group fits once the budget reaches 10 columns");
     }
 
     #[test]

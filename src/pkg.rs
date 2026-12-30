@@ -876,6 +876,183 @@ pub fn unknown_constraint_names(expr: &str, features: &[String]) -> Vec<String> 
     out
 }
 
+/// §2.2 `W-0003`: is there *any* build configuration that satisfies this constraint?
+///
+/// The current-triple evaluator above answers "selected on this host"; a file guarded by
+/// `linux && windows` or `!x && x` evaluates to false everywhere and would otherwise vanish with
+/// no diagnostic. We convert the parsed `CNode` to DNF and ask whether every conjunction leaves at
+/// least one mutually-exclusive choice alive (OS / arch / ABI / profile / track). Free booleans
+/// (`test`, `[features]`) are checked only for direct contradictions like `x && !x`.
+///
+/// `Err` is the same parse error `constraint_matches` reports; unknown feature names are the
+/// caller's `E-0012` job and deliberately treated as free booleans here.
+pub fn constraint_satisfiable(expr: &str, features: &[String]) -> Result<bool, String> {
+    let toks = constraint_tokens(expr)?;
+    let mut p = ConstraintParser { toks, pos: 0 };
+    let v = p.or()?;
+    if p.pos != p.toks.len() {
+        return Err(format!("构建约束有多余内容：`{expr}`"));
+    }
+    let mut dnf: Vec<Vec<(String, bool)>> = Vec::new();
+    to_dnf(&v, &mut dnf);
+    Ok(dnf.iter().any(|term| term_satisfiable(term, features)))
+}
+
+fn to_dnf(n: &CNode, out: &mut Vec<Vec<(String, bool)>>) {
+    match n {
+        CNode::Name(s) => out.push(vec![(s.clone(), true)]),
+        CNode::Not(inner) => {
+            let mut sub = Vec::new();
+            to_dnf(inner, &mut sub);
+            // ¬(t1 ∨ t2 ∨ …) = ¬t1 ∧ ¬t2 ∧ …; each ti is itself a conjunction.
+            let mut neg: Vec<Vec<(String, bool)>> = vec![Vec::new()];
+            for term in &sub {
+                // ¬(t1 ∧ t2 ∧ …) = ∨ ¬ti; AND-ing such clauses means choosing one negated
+                // literal from every source term.
+                let mut next = Vec::new();
+                for existing in &neg {
+                    for (name, pol) in term {
+                        let mut e = existing.clone();
+                        e.push((name.clone(), !*pol));
+                        next.push(e);
+                    }
+                }
+                neg = next;
+            }
+            out.extend(neg);
+        }
+        CNode::And(xs) => {
+            let mut acc: Vec<Vec<(String, bool)>> = vec![Vec::new()];
+            for x in xs {
+                let mut sub = Vec::new();
+                to_dnf(x, &mut sub);
+                let mut next = Vec::new();
+                for a in &acc {
+                    for b in &sub {
+                        let mut t = a.clone();
+                        t.extend(b.iter().cloned());
+                        next.push(t);
+                    }
+                }
+                acc = next;
+            }
+            out.extend(acc);
+        }
+        CNode::Or(xs) => {
+            for x in xs {
+                to_dnf(x, out);
+            }
+        }
+    }
+}
+
+fn term_satisfiable(term: &[(String, bool)], features: &[String]) -> bool {
+    // The closed categories each have a finite, disjoint set of values. `release` also holds for
+    // `release-small` (§5.2), so profile is modelled over the three concrete profile names.
+    const OS: &[&str] = &["windows", "linux", "macos"];
+    const ARCH: &[&str] = &["x86_64", "aarch64"];
+    const ABI: &[&str] = &["msvc", "gnu"];
+    const TRACK: &[&str] = &["a_track", "b_track"];
+    const PROFILE: &[&str] = &["debug", "release"];
+
+    let mut os = OS.to_vec();
+    let mut arch = ARCH.to_vec();
+    let mut abi = ABI.to_vec();
+    let mut track = TRACK.to_vec();
+    let mut profile = PROFILE.to_vec();
+    let mut flags: BTreeMap<String, bool> = BTreeMap::new();
+
+    for (name, pos) in term {
+        match name.as_str() {
+            "ignore" => {
+                // `ignore` is false in every configuration. `ignore` positive -> term dead;
+                // `!ignore` is always true and leaves the rest of the term untouched.
+                if *pos {
+                    return false;
+                }
+            }
+            n if OS.contains(&n) => {
+                if *pos {
+                    os.retain(|v| *v == n);
+                } else {
+                    os.retain(|v| *v != n);
+                }
+                if os.is_empty() {
+                    return false;
+                }
+            }
+            n if ARCH.contains(&n) => {
+                if *pos {
+                    arch.retain(|v| *v == n);
+                } else {
+                    arch.retain(|v| *v != n);
+                }
+                if arch.is_empty() {
+                    return false;
+                }
+            }
+            n if ABI.contains(&n) => {
+                if *pos {
+                    abi.retain(|v| *v == n);
+                } else {
+                    abi.retain(|v| *v != n);
+                }
+                if abi.is_empty() {
+                    return false;
+                }
+            }
+            n if TRACK.contains(&n) => {
+                // Tracks are exclusive when present. Both-negative is left satisfiable because
+                // a manifest may declare neither A-track nor B-track (native only).
+                if *pos {
+                    track.retain(|v| *v == n);
+                    if track.is_empty() {
+                        return false;
+                    }
+                } else {
+                    track.retain(|v| *v != n);
+                }
+            }
+            "debug" => {
+                profile.retain(|v| (*v == "debug") == *pos);
+                if profile.is_empty() {
+                    return false;
+                }
+            }
+            "release" => {
+                // `release` also holds for the `release-small` profile (§5.2), but the
+                // constraint token grammar cannot spell `release-small`; both map to true here
+                // for the two spellable profiles, and profile is always one of the two.
+                profile.retain(|v| (*v == "release") == *pos);
+                if profile.is_empty() {
+                    return false;
+                }
+            }
+            other => {
+                let known = crate::pkg::BASE_CONSTRAINTS.contains(&other)
+                    || features.iter().any(|f| f == other);
+                if known {
+                    if let Some(prev) = flags.insert(other.to_string(), *pos) {
+                        if prev != *pos {
+                            return false;
+                        }
+                    }
+                } else {
+                    // Unknown names are diagnosed separately as E-0012; keep them free so one
+                    // typo does not also manufacture a "never selected" warning.
+                    let key = format!("?{other}");
+                    if let Some(prev) = flags.insert(key, *pos) {
+                        if prev != *pos {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    !os.is_empty() && !arch.is_empty() && !abi.is_empty() && !track.is_empty() && !profile.is_empty()
+}
+
 /// §5.9 items 1-2 + §2.2: does this file take part in the build [`BuildConfig`] describes? Two
 /// independent gates, both of which must pass:
 ///
@@ -1551,6 +1728,56 @@ req github.com/user/decoder 2.0.0\n";
     /// §2.2's expression grammar evaluated against the configuration — including the two names the
     /// spec uses but leaves out of its own list (`ignore`, `test`), and a half-written expression,
     /// which must be an error rather than a silent "include the file anyway".
+    #[test]
+    fn unsatisfiable_constraints_are_detected_by_dnf() {
+        let none: Vec<String> = Vec::new();
+        let gpu = vec!["gpu".to_string()];
+        // 成对：恒假的几种来源
+        assert_eq!(constraint_satisfiable("linux && windows", &none), Ok(false));
+        assert_eq!(constraint_satisfiable("!x && x", &none), Ok(false));
+        assert_eq!(constraint_satisfiable("!(windows || linux || macos)", &none), Ok(false));
+        assert_eq!(constraint_satisfiable("windows && !windows", &none), Ok(false));
+        assert_eq!(constraint_satisfiable("debug && release", &none), Ok(false));
+        assert_eq!(constraint_satisfiable("a_track && b_track", &none), Ok(false));
+        assert_eq!(constraint_satisfiable("gpu && !gpu", &gpu), Ok(false));
+        assert_eq!(constraint_satisfiable("ignore", &none), Ok(false));
+        assert_eq!(constraint_satisfiable("x86_64 && aarch64", &none), Ok(false));
+        assert_eq!(constraint_satisfiable("msvc && gnu", &none), Ok(false));
+        // 成对：可满足（至少有一个配置选中）
+        assert_eq!(constraint_satisfiable("linux || windows", &none), Ok(true));
+        assert_eq!(constraint_satisfiable("macos && !windows && !linux", &none), Ok(true));
+        assert_eq!(constraint_satisfiable("!windows", &none), Ok(true));
+        assert_eq!(constraint_satisfiable("debug || release", &none), Ok(true));
+        assert_eq!(constraint_satisfiable("!debug && !release", &none), Ok(false));
+        assert_eq!(constraint_satisfiable("gpu", &gpu), Ok(true));
+        assert_eq!(constraint_satisfiable("!gpu", &gpu), Ok(true));
+        assert_eq!(constraint_satisfiable("!ignore", &none), Ok(true));
+        assert_eq!(constraint_satisfiable("a_track", &none), Ok(true));
+        assert_eq!(constraint_satisfiable("(linux || windows) && !(linux && windows)", &none), Ok(true));
+        assert_eq!(constraint_satisfiable("linux && windows", &none), Ok(false));
+        // 语法错误仍是 Err，不被吞成 W-0003
+        assert!(constraint_satisfiable("linux &&", &none).is_err());
+    }
+
+    /// F24: `!` must push through both connectives (De Morgan), not merely flip the nearest atom.
+    /// Each case below is unsatisfiable iff the negation was distributed over the whole subtree.
+    #[test]
+    fn dnf_negation_distributes_over_both_connectives() {
+        let none: Vec<String> = Vec::new();
+        assert_eq!(constraint_satisfiable("!((linux || windows) && macos)", &none), Ok(true));
+        assert_eq!(constraint_satisfiable("!(linux || windows) && (linux || windows)", &none), Ok(false));
+        assert_eq!(constraint_satisfiable("(linux && !linux) || (windows && !windows)", &none), Ok(false));
+        assert_eq!(constraint_satisfiable("!(!linux && !windows)", &none), Ok(true));
+        assert_eq!(constraint_satisfiable("!linux && !windows && !macos", &none), Ok(false));
+        // Mutually exclusive closed domains stay unsatisfiable under any grouping.
+        assert_eq!(constraint_satisfiable("(x86_64 && msvc) || (aarch64 && msvc) || (x86_64 && gnu) || (aarch64 && gnu)", &none), Ok(true));
+        assert_eq!(constraint_satisfiable("(x86_64 && aarch64) || (msvc && gnu)", &none), Ok(false));
+        assert_eq!(constraint_satisfiable("(debug && !release) || (!debug && release)", &none), Ok(true));
+        assert_eq!(constraint_satisfiable("!(debug || !debug)", &none), Ok(false));
+        let gpu = vec!["gpu".to_string()];
+        assert_eq!(constraint_satisfiable("gpu && !gpu && macos", &gpu), Ok(false));
+    }
+
     #[test]
     fn constraint_expression_evaluates_the_build_config() {
         let none: Vec<String> = Vec::new();

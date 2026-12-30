@@ -2134,3 +2134,21 @@ F72 阶段 [8] 按 `stdlib` 签名表直接发射 native 行，不把 std 具名
 * **(b) 测试。** `runtime/test_rt.c` 新增回归断言：把 4096 字节缓冲预填 `0x7f`，调用 `infy_self_path` 后要求 `strlen` 结果非空、小于缓冲且 NUL 之前不含 `0x7f`；在未修复的 Windows 分支上该断言会因残留栈字节而失败。
 * **(c) 证据。** C harness **32496 assertions / 0 failures**（+3，原 32493）；`cargo check --offline --lib -j 1` 0 error / 0 warning；`cargo test --offline --lib -j 1` **726 passed / 0 failed**。Windows CI 重跑以 GitHub Actions 结果为准。
 
+
+
+## D-80 F19/F72 `std.io` stdout 通道与 `std.fmt.fmt` 直调
+
+规范 §7.7.1 把 B 轨 `print()` 判给日志汇（stderr），§10 又没有 `std.io` 小节，导致 §13.4 的 `infy run` stdout 对任何 INFY 程序恒为 0 字节。F19/F72 补一条最小、字节精确的 stdout 通道：
+
+* **(a) 签名与条款。** `std.io.write(s: &str) -> Result<(), IoErr>`、`std.io.write_line(s: &str) -> Result<(), IoErr>`，`stdlib` 签名表行 clause 记 `§10.15 (D-80)`（本实现扩展）；错误复用既有 `IoErr`，不新增码号。
+* **(b) 发射与字节语义。** `codegen` 发 `infy_io_write`/`infy_io_write_line`，运行时走 raw OS write（POSIX `write(STDOUT_FILENO, …)`；Windows `WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), …)`），不经 CRT 文本模式，所以 Windows 上 `\n` 也保持 LF 不被翻成 CRLF。`write_line` 先写数据，成功后再写单个 `\n`；任一步短写/失败填 `IoErr` 并返回 `Err`，由调用方 `?`/`match` 处理（不吞错）。
+* **(c) `std.fmt.fmt` 直调。** `std.fmt.fmt(fmt: &str, args: ...) -> String` 是 variadic 形态：`sema::check_std_member` 允许末位未标注类型且名为 `args` 的参数并接受超出固定槽位的实参；`codegen` 对 `std.fmt.fmt` 在 `std_args` 前直接复用 `builtin_fmt(args)`，支持多个占位符，输出与 `fmt!` 宏同一 `infy_fmt_run` 语义。第一个实参仍须格式串；named args 未作为专用形态处理。
+* **(d) 证据。** `codegen::tests::std_fmt_fmt_direct_call_reuses_fmt_run_emitter`、`cli::tests::run_std_fmt_fmt_variadic_result_through_std_io`（`std.io.write_line(std.fmt.fmt("v={} u={}", 42, 7))` → `"v=42 u=7\n"`）、`cli::tests::std_fmt_fmt_requires_the_format_string`（缺格式串 E-0900）、`cli::tests::run_forwards_std_io_stdout_bytes_exactly`；`scripts/f19-stdout-probe.sh --apply` 与 `scripts/f19-f24-f36-stdout-constraints-probe.sh --apply` 均 exit 0。`std.rt.abort` 仍未发射并保留显式拒绝；`std.num.*` 泛型返回 `T` 未解析，未在本轮假装可用。
+
+## D-81 F39 输入宽度测量中 tab 的列宽裁定
+
+§9.5 第 2 条要求含 tab 的输入参与宽度测量，但 100/120/40 三档宽度是输出列数且输出禁止 tab，规范未给含 tab 注释的断行金样。F39 裁定：
+
+* **(a) 测量规则。** tab 从当前已测列位置进位到下一个 `TAB_STOP = 4` 的倍数（`col + (4 - col % 4)`），从 0 列起测时等价于 4 列；同一行里 tab 之前已有其他字符时按实际起始列计算。组合字符/emoji 仍按既有 grapheme cluster 宽度计。
+* **(b) 输出与注释。** formatter 自己不发 tab 缩进；注释当前以单个 `Doc::Text` 发射，不在注释内部自动断行，注释除 tab 测量外的字节保持 opaque（不重排、不丢注释）。因此正反例锁在 `fits`/`render` 的测量层：`Doc::Text("a\tb cccc")` 在 width 9 断行、width 10 平铺。
+* **(c) 证据。** `src/fmt.rs` 新增 `display_width_at`、`TAB_STOP`，`fits` 维护 `start_col`/`cur_col`，`render` 的 Text/IfBreak 改用 `display_width_at`；`fmt::tests::{width_combining_and_emoji_are_clusters, tab_width_decides_whether_a_group_breaks}` 通过；`cargo test --offline --lib -j 1` **738 passed / 0 failed**。

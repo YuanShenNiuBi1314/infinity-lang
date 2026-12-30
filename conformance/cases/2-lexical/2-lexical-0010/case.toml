@@ -5,4 +5,3 @@ title = "保留但未使用的字不能当标识符"
 kind = "check"
 expect = ["E-0020"]
 exit = 2
-defect = "F36"

@@ -5,4 +5,3 @@ title = "derive 表之外的名字走属性封闭表的 E-0410；同一形状双
 kind = "check"
 expect = ["E-0410"]
 exit = 2
-defect = "F36"
